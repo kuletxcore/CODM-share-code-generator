@@ -31,6 +31,13 @@ import {
   type Settings,
 } from "./codm.ts";
 
+/** Tone-map a..d: textbook Narkowicz / 0.14, truncated to six significant digits, times 0.14 in float32. */
+const NARK = [2.51, 0.03, 2.43, 0.59].map((t) => {
+  const q = t / 0.14;
+  const p = 10 ** (5 - Math.floor(Math.log10(q)));
+  return Math.fround(Math.fround(Math.floor(q * p + 1e-9) / p) * Math.fround(0.14));
+});
+
 /**
  * The grade written out plainly, kept as the oracle.
  *
@@ -47,10 +54,7 @@ import {
 function referenceGrade(data: Uint8ClampedArray, s: Settings, E = 1) {
   const f = Math.fround;
   const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-  const AA = 2.51,
-    BB = 0.03,
-    CC = 2.43,
-    DD = 0.59,
+  const [AA, BB, CC, DD] = NARK,
     EE = 0.14,
     FLOOR = 1e-4;
   const INV = f(0.4545);
@@ -250,8 +254,8 @@ test("the ACES inverse is the unique non-negative root and respects the floor", 
   assert.equal(acesForward(0), floor);
   assert.equal(acesInverse(floor), 0);
   assert.equal(acesInverse(0), 0);
-  // Display white inverts to a finite scene-linear value, about 7.24.
-  assert.ok(Math.abs(acesInverse(1) - 7.241657386773973) < 1e-9);
+  // Display white inverts to a finite scene-linear value, about 7.242.
+  assert.ok(Math.abs(acesInverse(1) - 7.24198975624822) < 1e-9);
   let worst = 0;
   for (let i = 1; i <= 2000; i++) {
     const y = i / 2000;
@@ -260,10 +264,7 @@ test("the ACES inverse is the unique non-negative root and respects the floor", 
   }
   assert.ok(worst < 1e-12, `round-trip error ${worst}`);
   // The plus root at y = 0.5 is negative; the preview must not use it.
-  const a = 2.51,
-    b = 0.03,
-    c = 2.43,
-    d = 0.59,
+  const [a, b, c, d] = NARK,
     e = 0.14,
     y = 0.5;
   const A = y * c - a,
@@ -354,7 +355,7 @@ test("on the default Range, Highlights stay off mid-greys but can reach near-whi
 });
 
 test("the tone map clamps from above only: negative lanes go through the curve", () => {
-  const f = (x: number) => (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+  const f = (x: number) => (x * (NARK[0] * x + NARK[1])) / (x * (NARK[2] * x + NARK[3]) + 0.14);
   // Small negative lanes floor; strongly negative ones come out positive, as the shader's maths gives.
   assert.equal(acesForward(-0.005), 1e-4);
   assert.ok(Math.abs(acesForward(-0.5) - f(-0.5)) < 1e-15);

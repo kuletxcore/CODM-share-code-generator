@@ -315,12 +315,22 @@ const REINHARD_WHITE = 0.999;
  * max(E, 0) before the tone map. 1 keeps the earlier behaviour.
  */
 export const DEFAULT_EXPOSURE = 1;
-// Standard Narkowicz ACES: y = x(ax+b) / (x(cx+d)+e)
-const ACES_A = 2.51;
-const ACES_B = 0.03;
-const ACES_C = 2.43;
-const ACES_D = 0.59;
+/*
+ * Narkowicz ACES: y = x(ax+b) / (x(cx+d)+e), e = 0.14. The game's a..d are
+ * the textbook (2.51, 0.03, 2.43, 0.59) divided by e, truncated to six
+ * significant digits, then multiplied back by e in float32, so they sit a
+ * few float32 steps below the textbook values (2.50999, 0.0299999, ...).
+ */
 const ACES_E = 0.14;
+const acesCoef = (textbook: number) => {
+  const q = textbook / ACES_E;
+  const p = 10 ** (5 - Math.floor(Math.log10(q)));
+  return Math.fround(Math.fround(Math.floor(q * p + 1e-9) / p) * Math.fround(ACES_E));
+};
+const ACES_A = acesCoef(2.51);
+const ACES_B = acesCoef(0.03);
+const ACES_C = acesCoef(2.43);
+const ACES_D = acesCoef(0.59);
 /** Forward tone map is floored here before gamma encode; values at or below it have no unique inverse. */
 const ACES_FLOOR = 1e-4;
 /**
@@ -643,9 +653,18 @@ function hsvKey(h: number, s: number): [number, number, number] {
   return rows[((sector % 6) + 6) % 6];
 }
 
-/** Rec.601 luma in the game's float32 operation order. */
+/** Rec.601 coefficients as float32. */
+const L601_R = f32(0.299),
+  L601_G = f32(0.587),
+  L601_B = f32(0.114);
+
+/**
+ * Rec.601 luma in the game's float32 operation order: green product first,
+ * then red and blue as fused multiply-adds (one rounding each). A product of
+ * two float32 values is exact in a double, so only the sum is rounded.
+ */
 function luma601f([r, g, b]: [number, number, number]) {
-  return f32(0.114 * b + f32(0.299 * r + f32(0.587 * g)));
+  return f32(b * L601_B + f32(r * L601_R + f32(g * L601_G)));
 }
 
 /** A zone's tint colour darkened by its own Rec.601 luma (divide by the rounded reciprocal). */
@@ -747,11 +766,16 @@ function makeKey(zone: Zone, band: boolean): RawKey {
   return { c, bri, sat };
 }
 
-/** Fold Simple and white balance into a band. Saturation adds around 1 with no clamp afterwards (-1..3). */
+/**
+ * Fold Simple and white balance into a band. Saturation adds around 1 with no clamp afterwards (-1..3).
+ * Float32 operation order: ((1 + bri) · colour) · ((wb · simple colour) · (1 + simple bri)).
+ * Float32 multiplication is not associative, so this order decides the last bit of each key.
+ */
 function foldSimple(zone: RawKey, simple: RawKey): Key4 {
-  const gain = f32(f32(1 + zone.bri) * f32(1 + simple.bri));
+  const gain = f32(1 + zone.bri);
+  const simpleGain = f32(simple.bri + 1);
   const ch = (i: number) =>
-    f32(f32(f32(zone.c[i] * gain) * simple.c[i]) * WB[i]);
+    f32(f32(gain * zone.c[i]) * f32(f32(WB[i] * simple.c[i]) * simpleGain));
   return {
     r: ch(0),
     g: ch(1),
