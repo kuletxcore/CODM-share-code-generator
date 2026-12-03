@@ -228,6 +228,7 @@ function Preview({
   onUpload,
   onClear,
   view,
+  below,
 }: {
   settings: Settings;
   pin: Pin | null;
@@ -235,6 +236,8 @@ function Preview({
   onUpload: (f: File) => void;
   onClear: () => void;
   view: React.RefObject<HTMLCanvasElement | null>;
+  /** Pinned under the image with it, below xl. */
+  below?: React.ReactNode;
 }) {
   const { shot, clear: clearShot } = useScreenTest();
   const [sample, setSample] = useState(() => (typeof document === "undefined" ? null : sampleCanvas()));
@@ -466,6 +469,7 @@ function Preview({
           <p className="text-xs text-mute">CODM screenshots on the default filter, captured for this site.</p>
         </div>
       )}
+      {below}
     </div>
   );
 }
@@ -808,7 +812,7 @@ function Editor() {
                   </button>
                 ))}
               </div>
-              <ul className="flex flex-col gap-1" aria-label="Adjustment groups" hidden={!advanced}>
+              <ul className="flex flex-col gap-1 max-xl:!hidden" aria-label="Adjustment groups" hidden={!advanced}>
                 {ADVANCED_PANELS.map((p) => {
                   const active = p === panel;
                   const z = settings.zones[p];
@@ -858,6 +862,26 @@ function Editor() {
                   onUpload={upload}
                   onClear={() => setSource(null)}
                   view={view}
+                  below={
+                    advanced && (
+                      // Phones: the zone switch rides with the pinned preview, so changing
+                      // zone never needs a scroll back up past the sliders.
+                      <div className="grid grid-cols-3 gap-1 xl:hidden" role="group" aria-label="Adjustment groups">
+                        {ADVANCED_PANELS.map((p) => (
+                          <button
+                            key={p}
+                            onClick={() => setPanel(p)}
+                            aria-pressed={p === panel}
+                            className={`min-h-11 px-1 font-display text-xs font-bold uppercase tracking-wide ${
+                              p === panel ? "row-active text-text" : "bg-panel-2 text-mute hover:text-text"
+                            }`}
+                          >
+                            {PANEL_INFO[p].label}
+                          </button>
+                        ))}
+                      </div>
+                    )
+                  }
                 />
                 <PinBar
                   code={code}
