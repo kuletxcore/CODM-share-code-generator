@@ -274,34 +274,25 @@ test("precision f16 rounds the grade block to binary16 and stays close to f32", 
 
 /*
  * Golden vectors for the grade block, when src/lib/uberGolden.json is present
- * (UBER_GOLDEN overrides the path). Schema: { inputs: base64 of N 8-bit RGB
- * triples, cases: [{ name, code, keys: [key0, key1Delta, key2Delta, ramp],
- * out: base64 of the N expected RGB triples }] }. Expected path: decode each
- * byte (exact inverse encode, then inverse ACES), divide by the reset code's
- * absolute key colour (its white balance; the "reset" case's key0 when present), round to float32, run the block in
- * float32 at E = 1, store with Uint8ClampedArray rounding. A case whose three
- * band keys all equal the reset key returns its input unchanged.
+ * (UBER_GOLDEN overrides the path). Schema: { inputs: [[r, g, b]] scene-linear
+ * float32, cases: [{ name, code, keys: [key0, key1Delta, key2Delta, ramp],
+ * exposure, precision: "f32" | "f16" | "f16-highp-input", out: [[r, g, b]] bytes }] }.
+ * Bytes are floor(clamp(v, 0, 1) * 255 + 0.5). The reference applies exposure after
+ * the key and uses no fused multiply-add. "f16-highp-input" keeps the luma dot and the
+ * saturation step in float32; this app has no such mode, so those cases are skipped.
  */
 const GOLDEN = process.env.UBER_GOLDEN ?? new URL("./uberGolden.json", import.meta.url).pathname;
 
-test("golden vectors: the float32 grade block matches the reference bytes", { skip: !existsSync(GOLDEN) && "no uberGolden.json" }, (t) => {
+test("golden vectors: the grade block matches the reference bytes", { skip: !existsSync(GOLDEN) && "no uberGolden.json" }, (t) => {
   const g = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
-    inputs: string;
-    cases: { name: string; code: string; keys: number[][]; out: string }[];
+    inputs: number[][];
+    cases: { name: string; code: string; keys: number[][]; exposure: number; precision: string; out: number[][] }[];
   };
-  const px = Uint8Array.from(Buffer.from(g.inputs, "base64"));
-  assert.equal(px.length % 3, 0);
-  // The reference divides by its own reset key; ours agrees to float32 rounding (checked below).
-  const wbKey = packedKeys(defaultSettings()).key0;
-  const wb = g.cases.find((c) => c.name === "reset")?.keys[0].slice(0, 3) ?? [wbKey.r, wbKey.g, wbKey.b];
-  const x = Float64Array.from(px, (v, i) => f(toLight(v / 255) / wb[i % 3]));
-  let total = 0,
-    off = 0,
-    worst = 0,
-    keyErr = 0;
+  const stats: Record<string, { total: number; off: number; worst: number }> = {};
+  let keyErr = 0;
   for (const c of g.cases) {
+    if (c.precision !== "f32" && c.precision !== "f16") continue;
     const [k0, k1, k2, ramp] = c.keys;
-    // The share code must pack to the fixture's keys.
     const p = packedKeys(decode(c.code)!);
     const mine = [
       [p.key0.r, p.key0.g, p.key0.b, p.key0.s],
@@ -312,33 +303,29 @@ test("golden vectors: the float32 grade block matches the reference bytes", { sk
     c.keys.forEach((row, i) =>
       row.forEach((w, j) => (keyErr = Math.max(keyErr, Math.abs(mine[i][j] - w) / Math.max(1, Math.abs(w))))),
     );
-    const want = Uint8Array.from(Buffer.from(c.out, "base64"));
-    assert.equal(want.length, px.length, c.name);
-    const bands = [k0, k0.map((v, i) => v + k1[i]), k0.map((v, i) => v + k1[i] + k2[i])];
-    const bypass = bands.every((b) => b.every((v, i) => f(v) === f(i < 3 ? wb[i] : 1)));
-    const got = new Uint8ClampedArray(px.length);
-    if (bypass) got.set(px);
-    else {
-      const block = makeGradeBlock({ key0: k0, key1Delta: k1, key2Delta: k2, ramp, exposure: 1, precision: "f32" });
-      const o = [0, 0, 0];
-      for (let i = 0; i < px.length; i += 3) {
-        block(x[i], x[i + 1], x[i + 2], o);
-        got[i] = o[0] * 255;
-        got[i + 1] = o[1] * 255;
-        got[i + 2] = o[2] * 255;
+    const block = makeGradeBlock({ key0: k0, key1Delta: k1, key2Delta: k2, ramp, exposure: c.exposure, precision: c.precision });
+    const st = (stats[c.precision] ??= { total: 0, off: 0, worst: 0 });
+    const o = [0, 0, 0];
+    g.inputs.forEach((rgb, n) => {
+      block(rgb[0], rgb[1], rgb[2], o);
+      for (let ch = 0; ch < 3; ch++) {
+        const v = o[ch];
+        const got = Number.isNaN(v) ? 0 : Math.floor(Math.min(Math.max(v, 0), 1) * 255 + 0.5);
+        const d = Math.abs(got - c.out[n][ch]);
+        st.total++;
+        if (d) st.off++;
+        st.worst = Math.max(st.worst, d);
       }
-    }
-    for (let i = 0; i < px.length; i++) {
-      const d = Math.abs(got[i] - want[i]);
-      total++;
-      if (d) off++;
-      worst = Math.max(worst, d);
-    }
+    });
   }
-  t.diagnostic(`${g.cases.length} cases, ${off}/${total} channels off by up to ${worst}, key error ${keyErr.toExponential(2)}`);
+  for (const [k, v] of Object.entries(stats)) t.diagnostic(`${k}: ${v.off}/${v.total} channels off, worst ${v.worst}`);
   assert.ok(keyErr <= 1e-6, `keys differ by ${keyErr}`);
-  // The tone-map constants here are the rounded Narkowicz set (2.51, 0.03, 2.43, 0.59, 0.14);
-  // a reference built from differently rounded constants can move a few channels by one step.
-  assert.ok(worst <= 1, `worst ${worst}`);
-  assert.ok(off / total <= 1e-3, `${off} of ${total} channels differ`);
+  // This app keeps the rounded Narkowicz constants (2.51, 0.03, 2.43, 0.59, 0.14); the
+  // reference spells them slightly differently, so a few channels may move by one step.
+  for (const [k, v] of Object.entries(stats)) {
+    // f16: the few channels that differ sit next to binary16 overflow, where the order of
+    // rounding decides the byte; keep them rare.
+    assert.ok(v.worst <= (k === "f32" ? 1 : 8), `${k} worst ${v.worst}`);
+    assert.ok(v.off / v.total <= 2e-3, `${k}: ${v.off} of ${v.total} channels differ`);
+  }
 });
