@@ -252,6 +252,9 @@ function Preview({
     };
   }, [scene]);
   const [split, setSplit] = useState(0);
+  // Scene exposure of the shown frame: the grade runs on light before exposure. Preview-only, not in the code.
+  const [exposure, setExposure] = useState(1);
+  const grade = useMemo(() => ({ exposure }), [exposure]);
   // A new pin opens the wipe halfway so both grades are in view at once.
   const [pinSeen, setPinSeen] = useState<string | null>(null);
   if ((pin?.code ?? null) !== pinSeen) {
@@ -282,9 +285,9 @@ function Preview({
   }, [gpuOk, src]);
   useEffect(() => {
     if (!gpuOk || !src) return;
-    const id = requestAnimationFrame(() => gpu.current?.render(settings, split, pinned));
+    const id = requestAnimationFrame(() => gpu.current?.render(settings, split, pinned, grade));
     return () => cancelAnimationFrame(id);
-  }, [gpuOk, src, settings, split, pinned]);
+  }, [gpuOk, src, settings, split, pinned, grade]);
 
   // CPU fallback. Original pixels, read once per image.
   const orig = useMemo(
@@ -296,15 +299,15 @@ function Preview({
   const graded = useMemo(() => {
     if (!orig) return null;
     const data = new Uint8ClampedArray(orig.data);
-    applyGrade(data, settings);
+    applyGrade(data, settings, grade);
     return data;
-  }, [orig, settings]);
+  }, [orig, settings, grade]);
   const left = useMemo(() => {
     if (!orig || !pinned) return null;
     const data = new Uint8ClampedArray(orig.data);
-    applyGrade(data, pinned);
+    applyGrade(data, pinned, grade);
     return data;
-  }, [orig, pinned]);
+  }, [orig, pinned, grade]);
 
   // Build each frame from the two buffers so moving the compare slider never
   // leaves anything from the previous frame behind.
@@ -393,6 +396,25 @@ function Preview({
             value={r(split * 100)}
             onChange={(e) => setSplit(Number(e.target.value) / 100)}
           />
+        </label>
+        <label className="flex min-w-48 flex-1 items-center gap-3">
+          <span className="font-display text-sm font-bold uppercase tracking-wider text-mute">
+            Scene exposure
+          </span>
+          <input
+            type="range"
+            className="slider"
+            min={0.5}
+            max={2}
+            step={0.01}
+            value={exposure}
+            onChange={(e) => setExposure(Number(e.target.value))}
+            onDoubleClick={() => setExposure(1)}
+            aria-valuetext={`${exposure.toFixed(2)}×`}
+          />
+          <span className="w-12 shrink-0 text-right font-mono text-sm tabular-nums text-mute">
+            {exposure.toFixed(2)}×
+          </span>
         </label>
         <label className="cut-sm inline-flex min-h-11 cursor-pointer items-center bg-panel-2 px-3 font-display text-sm font-bold uppercase tracking-wider hover:bg-line">
           Use my screenshot
