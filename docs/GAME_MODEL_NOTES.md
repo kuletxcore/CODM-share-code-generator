@@ -49,7 +49,30 @@ c = decode(display) / E        →  grade (steps 1–4)  →  × max(E, 0)  → 
 
 With a neutral key (`key.rgb = 1`, `s = 1`) this is `decode(display)` again, so the reset code stays an identity at any `E`. `E` only changes the result through the luma ramps (and saturation, which reads `L`): a larger `E` moves a pixel towards Shadows. A key with no ramp difference and `s = 1` commutes with `E`.
 
-`E` is a preview input, not part of a share code. `gradePlan`, `applyGrade` and `gradeUniforms` take `{ exposure }` (default `DEFAULT_EXPOSURE = 1`, which is the earlier behaviour; it must be finite and above 0), and the WebGL `render` takes the same option for both sides of the compare wipe. Fitted on real screenshots, `E` comes out between about 1.05 and 1.52, so a still is not usually at exposure 1.
+**Exposure is automatic in the game, not a setting.** There is no exposure option for players: the game picks it from the map and the light in the scene. `E` is therefore not part of a share code, and the site does not offer it as a game option. `gradePlan`, `applyGrade` and `gradeUniforms` take `{ exposure }` (default `DEFAULT_EXPOSURE = 1`; it must be finite and above 0), and the WebGL `render` takes the same option for both sides of the compare wipe. Fitted on real screenshots, `E` comes out between about 1.05 and 1.52 (median about 1.4), so a still is not usually at exposure 1.
+
+#### Estimating `E` from a screenshot
+
+`src/lib/exposureEstimate.ts` reads `E` from the pixel values of a lossless screenshot taken with the neutral filter.
+
+The game's scene buffer stores each channel as a small unsigned float with a 5-bit exponent (bias 15): red and green have a 6-bit mantissa, blue a 5-bit one. So a channel can only hold a fixed set of values `c`, about 2,000 for red and green and 1,000 for blue. Each displayed byte is
+
+```
+byte = floor(encode(max(ACES(c · E), 1e-4)) · 255 + 0.5),   encode(y) = exp2(log2(y) · float32(0.4545))
+```
+
+with the Narkowicz ACES constants above. Through the midtones (blue bytes about 48 to 224, red and green about 104 to 170) the curve spends more bytes per octave of light than the lattice has values, so some bytes cannot occur at a given `E`, and which ones depends on `E`. A lossless screenshot only contains bytes that are reachable at its own exposure.
+
+The estimator:
+
+1. Builds a byte histogram per channel (never per pixel), and keeps the distinct bytes from 4 to 249. Bytes 3 and below (the floor; `c = 0` gives byte 4) and 250 and above (the shoulder) are dropped.
+2. Weights each byte by the share of exposures at which it is unreachable, so a byte that is reachable almost everywhere counts for little.
+3. Scores each candidate `E` as the weighted share of observed bytes that some lattice value reaches at that `E`. Scene values are sorted, so one walk over them against the 255 byte thresholds gives every reachable byte.
+4. The reachable set is exactly periodic under `E ↦ 2E` (the lattice is self-similar), so `E` is only identifiable modulo ×2. The search covers one octave on a log grid at 1/512 octave, then refines around the best peaks at 1/32768 and takes the middle of the best plateau.
+5. Picks the octave with a prior: a Gaussian in `log2 E` centred on 1.4, which keeps the result in about 0.99 to 1.98 and favours 1.0 to 1.6.
+6. Returns `{ E, confidence, margin }`, where `margin` is the best score minus the median score over the grid. A lossless frame scores 1 at its own exposure and about 0.7 to 0.8 at most others (synthetic test frames). A lossy image (JPEG, WebP, or a PNG made from one) fills every byte and scores about the same everywhere; if the margin is below 0.12, the best score is below 0.9, or there are too few informative bytes, the result is `E = 1.4` with `confidence: "prior"`. JPEG and WebP files skip the read and get the prior directly.
+
+The estimate reads the file at its own size with no colour conversion, because scaling or colour-managing the pixels blends bytes and erases the structure. It runs in about 20 to 40 ms in Node on the test frames, after a one-off table build. The preview uses it for every uploaded or screen-test screenshot; the built-in sample scenes are compressed, so they use 1.4. The visitor can still override it in the preview ("Screenshot brightness"), which is labelled as preview-only.
 
 #### Arithmetic precision
 
@@ -87,7 +110,7 @@ A neutral (default) code is an exact identity: the pixel loop is skipped, so the
 - **Quality tier.** Higher graphics tiers grade in HDR with a multi-pass tone map, lower tiers in one LDR pass. Some night modes cap the tier, so they always take the lower path. The preview models one path.
 - **Battle Royale zones.** Some BR areas blend the frame into a different grade towards the edge of the zone (over the outer 30% of its radius), so the same code can look different in places on the BR map.
 - **Damage overlay.** The red full-screen effect lerps the active grade towards a fixed red, on all four keys, by its intensity. It is not part of a code.
-- **Auto-exposure.** Exposure can switch on at round reset and after some scorestreaks, which changes overall brightness without changing the code.
+- **Exposure changes over time.** The game's automatic exposure follows the scene, and can change at round reset and after some scorestreaks, which changes overall brightness without changing the code. The preview uses one exposure per screenshot.
 
 ## What this replaced
 
@@ -102,7 +125,7 @@ The codec already had the right units, the handle + 100 falloff, and the Apex (C
 - Keys: set `USE_GAME_KEY_MODEL` to `false`.
 - Tone map only: set `PIXEL_TRANSFER` to `"reinhard-hdr"`.
 - Display encode only: set `DISPLAY_ENCODE` to `"gamma-2.2"`.
-- Exposure: leave it at the default 1.
+- Exposure: the grade's default is `{ exposure: 1 }`; in the preview, set Screenshot brightness to 1.00 under Adjust.
 
 ## Golden vectors
 

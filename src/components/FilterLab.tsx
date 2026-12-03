@@ -28,6 +28,8 @@ import TonalScope from "@/components/TonalScope";
 import { createGradeGpu, type GradeGpu } from "@/lib/gpuGrade";
 import { ScreenTestBar, ScreenTestProvider, useScreenTest } from "@/components/ScreenTest";
 import { DEFAULT_SAMPLE, loadSample, SAMPLES, type SampleId } from "@/lib/samples";
+import { EXPOSURE_MAX, EXPOSURE_MIN, priorEstimate, type ExposureEstimate } from "@/lib/exposureEstimate";
+import { estimateFileExposure } from "@/lib/screenPreview";
 
 type Mode = "build" | "convert";
 type Panel = ZoneKey;
@@ -98,6 +100,14 @@ function pixels(c: HTMLCanvasElement, maxW = 320) {
   const ctx = t.getContext("2d")!;
   ctx.drawImage(c, 0, 0, t.width, t.height);
   return ctx.getImageData(0, 0, t.width, t.height).data;
+}
+
+/** The built-in scenes are compressed stills, so they get the typical exposure. */
+const SAMPLE_EXPOSURE = priorEstimate();
+
+function autoNote(e: ExposureEstimate, from: "upload" | "shot" | "sample") {
+  if (from === "sample") return "typical; sample scene is compressed";
+  return e.confidence === "lattice" ? "from screenshot" : "typical; screenshot is compressed";
 }
 
 function sampleCanvas() {
@@ -225,6 +235,7 @@ function Preview({
   settings,
   pin,
   source,
+  sourceExposure,
   onUpload,
   onClear,
   view,
@@ -233,6 +244,8 @@ function Preview({
   settings: Settings;
   pin: Pin | null;
   source: HTMLCanvasElement | null;
+  /** Auto-exposure read from the uploaded file; null while it is still being read. */
+  sourceExposure: ExposureEstimate | null;
   onUpload: (f: File) => void;
   onClear: () => void;
   view: React.RefObject<HTMLCanvasElement | null>;
@@ -255,8 +268,16 @@ function Preview({
     };
   }, [scene]);
   const [split, setSplit] = useState(0);
-  // Scene exposure of the shown frame: the grade runs on light before exposure. Preview-only, not in the code.
-  const [exposure, setExposure] = useState(1);
+  // The game's exposure is automatic (map and scene light), not a player setting. The grade
+  // runs on light before exposure, so the preview reads it from the shown screenshot.
+  const auto: ExposureEstimate =
+    (source ? sourceExposure : shot ? shot.exposure : null) ?? SAMPLE_EXPOSURE;
+  const autoFrom = source ? "upload" : shot ? "shot" : "sample";
+  // A manual brightness applies to the frame it was set on; a new frame goes back to auto.
+  const frameKey = source ? source : shot ? shot.id : scene;
+  const [manual, setManual] = useState<{ frame: unknown; value: number } | null>(null);
+  const override = manual && manual.frame === frameKey ? manual.value : null;
+  const exposure = override ?? auto.E;
   const grade = useMemo(() => ({ exposure }), [exposure]);
   // A new pin opens the wipe halfway so both grades are in view at once.
   const [pinSeen, setPinSeen] = useState<string | null>(null);
@@ -400,25 +421,6 @@ function Preview({
             onChange={(e) => setSplit(Number(e.target.value) / 100)}
           />
         </label>
-        <label className="flex min-w-48 flex-1 items-center gap-3">
-          <span className="font-display text-sm font-bold uppercase tracking-wider text-mute">
-            Scene exposure
-          </span>
-          <input
-            type="range"
-            className="slider"
-            min={0.5}
-            max={2}
-            step={0.01}
-            value={exposure}
-            onChange={(e) => setExposure(Number(e.target.value))}
-            onDoubleClick={() => setExposure(1)}
-            aria-valuetext={`${exposure.toFixed(2)}×`}
-          />
-          <span className="w-12 shrink-0 text-right font-mono text-sm tabular-nums text-mute">
-            {exposure.toFixed(2)}×
-          </span>
-        </label>
         <label className="cut-sm inline-flex min-h-11 cursor-pointer items-center bg-panel-2 px-3 font-display text-sm font-bold uppercase tracking-wider hover:bg-line">
           Use my screenshot
           <input
@@ -448,6 +450,53 @@ function Preview({
           </button>
         ) : null}
       </div>
+      <details className="group text-sm">
+        <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-3 [&::-webkit-details-marker]:hidden">
+          <span className="font-mono tabular-nums text-mute">
+            {override === null
+              ? `Auto-exposure: ${auto.E.toFixed(2)} (${autoNote(auto, autoFrom)})`
+              : `Screenshot brightness: ${override.toFixed(2)} (adjusted; auto ${auto.E.toFixed(2)})`}
+          </span>
+          <span className="font-display text-sm font-bold uppercase tracking-wider text-mute group-open:text-text hover:text-text">
+            Adjust
+          </span>
+        </summary>
+        <div className="flex flex-col gap-1 pt-1">
+          <label className="flex flex-wrap items-center gap-x-3">
+            <span className="font-display text-sm font-bold uppercase tracking-wider text-mute">
+              Screenshot brightness (preview only — not a game setting)
+            </span>
+            <span className="flex min-w-48 flex-1 items-center gap-3">
+              <input
+                type="range"
+                className="slider"
+                min={EXPOSURE_MIN}
+                max={EXPOSURE_MAX}
+                step={0.01}
+                value={exposure}
+                onChange={(e) => setManual({ frame: frameKey, value: Number(e.target.value) })}
+                onDoubleClick={() => setManual(null)}
+                aria-valuetext={exposure.toFixed(2)}
+              />
+              <span className="w-12 shrink-0 text-right font-mono tabular-nums text-mute">{exposure.toFixed(2)}</span>
+            </span>
+          </label>
+          <p className="text-mute">
+            The game sets exposure automatically from the map&apos;s light; this only changes how the preview reads your screenshot.
+            {override !== null && (
+              <>
+                {" "}
+                <button
+                  onClick={() => setManual(null)}
+                  className="min-h-11 font-display font-bold uppercase tracking-wider text-mute underline hover:text-text"
+                >
+                  Back to auto
+                </button>
+              </>
+            )}
+          </p>
+        </div>
+      </details>
       {!source && !shot && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <div role="radiogroup" aria-label="Sample scene" className="flex flex-wrap gap-1">
@@ -543,6 +592,7 @@ function Editor() {
   const panel: Panel = !advanced ? "global" : tab === "global" ? "shadows" : tab;
   const [settings, setSettings] = useState<Settings>(defaultSettings);
   const [source, setSource] = useState<HTMLCanvasElement | null>(null);
+  const [sourceExposure, setSourceExposure] = useState<ExposureEstimate | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pin, setPin] = useState<Pin | null>(null);
 
@@ -661,7 +711,9 @@ function Editor() {
 
   const upload = async (f: File) => {
     try {
-      setSource(await fileToCanvas(f, 1280));
+      const [c, e] = await Promise.all([fileToCanvas(f, 1280), estimateFileExposure(f)]);
+      setSource(c);
+      setSourceExposure(e);
       setError(null);
     } catch (e) {
       setError((e as Error).message);
@@ -859,6 +911,7 @@ function Editor() {
                   settings={settings}
                   pin={pin}
                   source={source}
+                  sourceExposure={sourceExposure}
                   onUpload={upload}
                   onClear={() => setSource(null)}
                   view={view}
