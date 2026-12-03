@@ -15,8 +15,6 @@ import {
   type Zone,
   type ZoneKey,
   SWATCH_NAMES,
-  hueFrom,
-  hueFromSlider,
   hueParts,
   LOOKS,
 } from "@/lib/codm";
@@ -26,6 +24,7 @@ import { hashFor, readHash, shareUrl } from "@/lib/shareUrl";
 import { lookName, nameFor, remove as removeCode, save as saveCode } from "@/lib/myCodes";
 import MyCodesPanel, { useMyCodes } from "@/components/MyCodesPanel";
 import TonalScope from "@/components/TonalScope";
+import { rangeEdgeRaw, rangeRaw, swatchCss, zoneBri, zoneHue, zoneLabels, zoneSat, zoneTint } from "@/lib/panel";
 import { createGradeGpu, type GradeGpu } from "@/lib/gpuGrade";
 import { ScreenTestBar, ScreenTestProvider, useScreenTest } from "@/components/ScreenTest";
 import { DEFAULT_SAMPLE, loadSample, SAMPLES, type SampleId } from "@/lib/samples";
@@ -121,6 +120,7 @@ function sampleCanvas() {
 
 // Small UI pieces
 
+/** One Customize Color slider: label left, integer 0–100 readout right, bar below (as in game). */
 function Slider({
   label,
   value,
@@ -137,9 +137,12 @@ function Slider({
   onChange: (v: number) => void;
 }) {
   return (
-    <label className="grid grid-cols-[6.5rem_1fr_3.75rem] items-center gap-3">
-      <span className="font-display text-sm font-bold uppercase tracking-wider text-mute">
-        {label}
+    <label className="flex flex-col gap-1">
+      <span className="flex items-baseline justify-between font-display text-sm font-bold uppercase tracking-wider">
+        <span className="text-text">{label}</span>
+        <output className="font-mono tabular-nums text-text" aria-label={`${label} value`}>
+          {value}
+        </output>
       </span>
       <input
         type="range"
@@ -147,23 +150,65 @@ function Slider({
         min={min}
         max={max}
         step={1}
-        value={r(value)}
+        value={value}
+        aria-valuetext={String(value)}
         style={{ ["--track" as string]: track }}
-        onChange={(e) => onChange(Number(e.target.value))}
-      />
-      <input
-        type="number"
-        aria-label={`${label} value`}
-        min={min}
-        max={max}
-        value={r(value)}
         onChange={(e) => {
           const v = Number(e.target.value);
-          if (Number.isFinite(v)) onChange(Math.min(max, Math.max(min, v)));
+          // Writing back the value already shown would move an off-grid raw value.
+          if (v !== value) onChange(v);
         }}
-        className="h-9 w-full border border-line bg-black/40 px-1.5 text-right font-mono text-sm tabular-nums pointer-coarse:h-11"
       />
     </label>
+  );
+}
+
+/** The Advanced Range bar: one track, two handles (Shadows end, Highlights start), 0–1000, no readout. */
+function RangeSlider({
+  lo,
+  hi,
+  onChange,
+}: {
+  lo: number;
+  hi: number;
+  onChange: (patch: { shadowPos?: number; highlightPos?: number }) => void;
+}) {
+  const thumb =
+    "pointer-events-none absolute inset-0 h-full w-full appearance-none bg-transparent [&::-webkit-slider-thumb]:pointer-events-auto [&::-moz-range-thumb]:pointer-events-auto";
+  return (
+    <div className="flex flex-col gap-1" role="group" aria-label="Range">
+      <span className="border-l-4 border-text pl-2 font-display text-lg font-bold uppercase tracking-wider">Range</span>
+      <div className="relative h-8">
+        <div
+          className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2"
+          style={{ background: "linear-gradient(90deg,#222,#bbb)" }}
+        />
+        <input
+          type="range"
+          className={`slider range-dual ${thumb}`}
+          min={0}
+          max={1000}
+          step={1}
+          value={Math.min(1000, Math.max(0, lo))}
+          aria-label="Shadows end"
+          onChange={(e) => onChange({ shadowPos: rangeRaw(Math.min(Number(e.target.value), hi)) })}
+        />
+        <input
+          type="range"
+          className={`slider range-dual ${thumb}`}
+          min={0}
+          max={1000}
+          step={1}
+          value={Math.min(1000, Math.max(0, hi))}
+          aria-label="Highlights start"
+          onChange={(e) => onChange({ highlightPos: rangeRaw(Math.max(Number(e.target.value), lo)) })}
+        />
+      </div>
+      <span className="flex justify-between font-display text-sm font-bold uppercase tracking-wider text-mute">
+        <span>Shadows</span>
+        <span>Highlights</span>
+      </span>
+    </div>
   );
 }
 
@@ -956,10 +1001,10 @@ function Editor() {
                       onRange={(r) =>
                         setSettings((s) => ({
                           ...s,
-                          ...(r.shadowPos !== undefined && { shadowPos: r.shadowPos, shadowEdge: r.shadowPos + 100 }),
+                          ...(r.shadowPos !== undefined && { shadowPos: r.shadowPos, shadowEdge: rangeEdgeRaw(r.shadowPos) }),
                           ...(r.highlightPos !== undefined && {
                             highlightPos: r.highlightPos,
-                            highlightEdge: r.highlightPos + 100,
+                            highlightEdge: rangeEdgeRaw(r.highlightPos),
                           }),
                         }))
                       }
@@ -1009,7 +1054,7 @@ function Editor() {
                     {                      (() => {
                         const k = panel;
                         const z = settings.zones[k];
-                        const hp = hueParts(z.hue, hueHint[k]);
+                        const lb = zoneLabels(z, hueHint[k]);
                         return (
                           <div className="flex flex-col gap-3">
                             {k === "global" && (
@@ -1030,24 +1075,40 @@ function Editor() {
                                 ))}
                               </div>
                             )}
+                            {k !== "global" && (
+                              <RangeSlider
+                                lo={settings.shadowPos}
+                                hi={settings.highlightPos}
+                                onChange={(r) =>
+                                  setSettings((s) => ({
+                                    ...s,
+                                    ...(r.shadowPos !== undefined && { shadowPos: r.shadowPos, shadowEdge: rangeEdgeRaw(r.shadowPos) }),
+                                    ...(r.highlightPos !== undefined && {
+                                      highlightPos: r.highlightPos,
+                                      highlightEdge: rangeEdgeRaw(r.highlightPos),
+                                    }),
+                                  }))
+                                }
+                              />
+                            )}
                             <div className="grid grid-cols-4 gap-2" role="group" aria-label="Hue swatches">
                               {SWATCH_NAMES.map((name, i) => (
                                 <button
                                   key={name}
                                   title={name}
                                   aria-label={name}
-                                  aria-pressed={hp.swatch === i}
+                                  aria-pressed={lb.swatch === i}
                                   onClick={() => {
                                     setHueHint((h) => ({ ...h, [k]: i }));
-                                    setZone(k, { hue: hueFrom(i, hp.pos) });
+                                    setZone(k, { hue: zoneHue(i, lb.hue) });
                                   }}
-                                  className={`relative h-11 border-2 transition-transform hover:scale-105 ${
-                                    hp.swatch === i ? "border-white" : "border-black/50"
+                                  className={`relative aspect-[1.6] border-2 ${
+                                    lb.swatch === i ? "border-white" : "border-black/50"
                                   }`}
-                                  style={{ background: hsl(i * 45, 100, 50) }}
+                                  style={{ background: swatchCss(i) }}
                                 >
-                                  {hp.swatch === i && (
-                                    <span className="absolute right-1 top-1 grid h-4 w-4 place-items-center rounded-full bg-[#2fae4e] text-[10px] font-bold text-white">
+                                  {lb.swatch === i && (
+                                    <span className="absolute right-1 top-1 grid h-5 w-5 place-items-center rounded-full bg-[#2fae4e] text-[11px] font-bold text-white">
                                       ✓
                                     </span>
                                   )}
@@ -1056,38 +1117,38 @@ function Editor() {
                             </div>
                             <Slider
                               label="Hue"
-                              value={hp.pos}
+                              value={lb.hue}
                               min={0}
                               max={100}
-                              track={`linear-gradient(90deg,${hsl(hp.swatch * 45, 100, 50)},${hsl(hp.swatch * 45 + 45, 100, 50)})`}
+                              track={`linear-gradient(90deg,${swatchCss(lb.swatch)},${swatchCss((lb.swatch + 1) % 8)})`}
                               onChange={(v) => {
-                                setHueHint((h) => ({ ...h, [k]: hp.swatch }));
-                                setZone(k, { hue: hueFromSlider(z.hue, v, hueHint[k]) });
+                                setHueHint((h) => ({ ...h, [k]: lb.swatch }));
+                                setZone(k, { hue: zoneHue(lb.swatch, v) });
                               }}
                             />
                             <Slider
                               label="Tint"
-                              value={z.tint}
-                              min={0}
+                              value={lb.tint}
+                              min={1}
                               max={100}
-                              track={`linear-gradient(90deg,#666,${hsl(z.hue)})`}
-                              onChange={(v) => setZone(k, { tint: v })}
+                              track="#3a3f39"
+                              onChange={(v) => setZone(k, { tint: zoneTint(v) })}
                             />
                             <Slider
                               label="Saturation"
-                              value={z.sat}
+                              value={lb.sat}
                               min={0}
                               max={100}
-                              track={`linear-gradient(90deg,#777,${hsl(z.hue, 100, 50)})`}
-                              onChange={(v) => setZone(k, { sat: v })}
+                              track="#3a3f39"
+                              onChange={(v) => setZone(k, { sat: zoneSat(v) })}
                             />
                             <Slider
                               label="Brightness"
-                              value={z.bri}
+                              value={lb.bri}
                               min={0}
                               max={100}
-                              track="linear-gradient(90deg,#000,#fff)"
-                              onChange={(v) => setZone(k, { bri: v })}
+                              track="#3a3f39"
+                              onChange={(v) => setZone(k, { bri: zoneBri(v) })}
                             />
                             <button
                               onClick={() => setZone(k, { hue: 0, tint: 0, sat: 50, bri: 50 })}
