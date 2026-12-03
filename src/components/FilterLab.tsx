@@ -914,10 +914,26 @@ function Editor() {
                   onClear={() => setSource(null)}
                   view={view}
                   below={
-                    advanced && (
-                      // Phones: the zone switch rides with the pinned preview, so changing
-                      // zone never needs a scroll back up past the sliders.
-                      <div className="grid grid-cols-3 gap-1 xl:hidden" role="group" aria-label="Adjustment groups">
+                    // Below xl the zone switch rides with the pinned preview; on phones the
+                    // Simple/Advanced switch does too, so neither needs a scroll back up.
+                    <div className="flex flex-col gap-1 xl:hidden">
+                      <div className="grid grid-cols-2 gap-1 sm:hidden" role="radiogroup" aria-label="Panel mode">
+                        {([false, true] as const).map((a) => (
+                          <button
+                            key={String(a)}
+                            role="radio"
+                            aria-checked={advanced === a}
+                            onClick={() => setAdvanced(a)}
+                            className={`min-h-11 px-1 font-display text-xs font-bold uppercase tracking-wide ${
+                              advanced === a ? "row-active text-text" : "bg-panel-2 text-mute hover:text-text"
+                            }`}
+                          >
+                            {a ? "Advanced" : "Simple"}
+                          </button>
+                        ))}
+                      </div>
+                    {advanced && (
+                      <div className="grid grid-cols-3 gap-1" role="group" aria-label="Adjustment groups">
                         {ADVANCED_PANELS.map((p) => (
                           <button
                             key={p}
@@ -931,7 +947,8 @@ function Editor() {
                           </button>
                         ))}
                       </div>
-                    )
+                    )}
+                    </div>
                   }
                 />
                 <PinBar
