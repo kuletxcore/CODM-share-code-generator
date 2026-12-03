@@ -6,7 +6,7 @@ The share-code codec is unchanged: 22 integers, units ×1000, brightness centred
 
 ## What the preview does
 
-Controlled by `USE_GAME_KEY_MODEL` (default `true`) and `PIXEL_TRANSFER` (default `"aces"`) in `src/lib/codm.ts`. The GPU path in `src/lib/gpuGrade.ts` reads the same values from `gradeUniforms`. Flip `USE_GAME_KEY_MODEL` to restore the earlier screenshot-fitted key curves; set `PIXEL_TRANSFER` to `"reinhard-hdr"` to compare against the earlier Reinhard tone-map fit.
+Controlled by `USE_GAME_KEY_MODEL` (default `true`), `PIXEL_TRANSFER` (default `"aces"`) and `DISPLAY_ENCODE` (default `"game"`) in `src/lib/codm.ts`. The GPU path in `src/lib/gpuGrade.ts` reads the same values from `gradeUniforms`. Flip `USE_GAME_KEY_MODEL` to restore the earlier screenshot-fitted key curves; set `PIXEL_TRANSFER` to `"reinhard-hdr"` to compare against the earlier Reinhard tone-map fit.
 
 ### Colour keys
 
@@ -30,23 +30,51 @@ There is no lookup table on this path.
 
 ### Per-pixel grade
 
-The three folded zone keys are interpolated with two linear ramps, not applied as four sequential passes. For a pixel in linear light:
+The three folded zone keys are interpolated with two linear ramps, not applied as four sequential passes. The grade runs on scene-linear light *before* exposure. For a pixel `c` of scene light and a scene exposure `E`:
 
-1. Luma is Rec.709, using the weights `0.2125R + 0.7154G + 0.0721B`.
+1. Luma is Rec.709 on that pre-exposure light: `L = dot(c, (0.2125, 0.7154, 0.0721))`.
 2. Two ramps are read from that luma: `w1 = saturate(L·x + y)` between the shadows handle and its falloff, `w2 = saturate(L·z + w)` between the highlights handle and its falloff. The default range (30 / 300 / 1000 / 1500) gives ramps `(≈3.704, −0.111, 2, −2)`: Shadows fade into Midtones over luma 0.03–0.30, Midtones into Highlights over 1.0–1.5.
-3. The key is `shadows + (midtones − shadows)·w1 + (highlights − midtones)·w2`.
-4. Saturation runs first: `rgb = lerp(L, rgb, key.w)`.
-5. Then colour and brightness: `rgb = key.rgb × rgb`.
-6. Then a global exposure (1 on this preview, left as a named hook).
+3. The key is `key0 + Δ1·w1 + Δ2·w2`, with `key0` = shadows, `Δ1` = midtones − shadows, `Δ2` = highlights − midtones.
+4. Saturation and colour together: `c' = (c·s − (L·s − L)) · key.rgb`, with `s = key.w`. This is `lerp(L, c, s) · key.rgb` written the way it is evaluated.
+5. Exposure: `c' × max(E, 0)`.
+6. Tone map and encode (next section).
+
+#### Scene exposure
+
+A screenshot was rendered at its own exposure, so the decode in the next section gives `E·c`, not `c`. The preview therefore divides by `E` before step 1 and multiplies by `E` again in step 5:
+
+```
+c = decode(display) / E        →  grade (steps 1–4)  →  × max(E, 0)  →  tone map, encode
+```
+
+With a neutral key (`key.rgb = 1`, `s = 1`) this is `decode(display)` again, so the reset code stays an identity at any `E`. `E` only changes the result through the luma ramps (and saturation, which reads `L`): a larger `E` moves a pixel towards Shadows. A key with no ramp difference and `s = 1` commutes with `E`.
+
+`E` is a preview input, not part of a share code. `gradePlan`, `applyGrade` and `gradeUniforms` take `{ exposure }` (default `DEFAULT_EXPOSURE = 1`, which is the earlier behaviour; it must be finite and above 0), and the WebGL `render` takes the same option for both sides of the compare wipe. Fitted on real screenshots, `E` comes out between about 1.05 and 1.52, so a still is not usually at exposure 1.
+
+#### Arithmetic precision
+
+On device the grade uniforms and intermediates are evaluated at half precision. The CPU grade block takes `precision`:
+
+- `"f32"` (default): every intermediate is rounded to float32, one operation at a time (no fused multiply-add), uniforms and constants included.
+- `"f16"`: the same, rounded to IEEE binary16 with round-to-nearest-even (`f16round`; it uses `Math.f16round` when the runtime has it, otherwise a hand-written rounding that goes straight from the double with no float32 step). Results move by a few 8-bit steps at most. It is several times slower, so it is for comparison, not the live preview.
+
+The WebGL path runs at whatever float precision the browser gives the fragment shader (normally float32) and ignores `precision`.
 
 ### Tone map, and static screenshots
 
-`PIXEL_TRANSFER = "aces"` (the default) takes a static sRGB screenshot into linear light and back as:
+The game's display path after the grade is:
 
-1. Undo display gamma: `lin = srgb ^ 2.2`.
+1. Clamp from above at the white point, `min(x, 50.001 + 0.001)` with the sum taken in float32 (about 50.002). No lower clamp.
+2. Narkowicz ACES, `y = x(ax+b) / (x(cx+d)+e)` with `(a, b, c, d, e) = (2.51, 0.03, 2.43, 0.59, 0.14)`.
+3. Floor: `max(y, 1e-4)`.
+4. Encode: `exp2(log2(y) · g)` with `g = float32(0.4545) = 0.45449999…`. That is not `1/2.2 = 0.45454545…`; the two differ by about 1e-4 relative, enough to move some 8-bit values by one step.
+
+`PIXEL_TRANSFER = "aces"` (the default) takes a static screenshot into linear light and back as:
+
+1. Undo the display encode exactly: `lin = display ^ (1/g)`, with `g` the same float32 constant (`DISPLAY_ENCODE = "game"`; `"gamma-2.2"` restores the earlier `^2.2` / `^(1/2.2)` pair).
 2. Invert the standard Narkowicz ACES tone map, `y = x(ax+b) / (x(cx+d)+e)` with `(a, b, c, d, e) = (2.51, 0.03, 2.43, 0.59, 0.14)`. The inverse is the unique non-negative root of that quadratic (with these coefficients, the minus root; the plus root is negative and must not be used). Inputs at or below `1e-4` have no unique inverse and map to 0, because the forward curve floors at `1e-4` before gamma encode. Display white inverts to a finite scene-linear value of about 7.24.
-3. Run the grade above in that linear light.
-4. Apply the same ACES curve, floor at `1e-4`, and encode with `pow(., 1/2.2)`.
+3. Divide by `E`, run the grade above, multiply by `max(E, 0)`.
+4. Apply the display path above.
 
 Those ACES coefficients, the floor, and the inverse root are also named hooks (`ACES_A`…`ACES_E`, `ACES_FLOOR`) so a later finding can retune them without touching the codec. The earlier Reinhard path (`v = l/(1−l)` after gamma) remains selectable via `PIXEL_TRANSFER = "reinhard-hdr"`.
 
@@ -73,5 +101,11 @@ The codec already had the right units, the handle + 100 falloff, and the Apex (C
 
 - Keys: set `USE_GAME_KEY_MODEL` to `false`.
 - Tone map only: set `PIXEL_TRANSFER` to `"reinhard-hdr"`.
+- Display encode only: set `DISPLAY_ENCODE` to `"gamma-2.2"`.
+- Exposure: leave it at the default 1.
+
+## Golden vectors
+
+`src/lib/gradeBlock.test.ts` checks the float32 grade block against `src/lib/uberGolden.json` when that file is present, and skips otherwise (`UBER_GOLDEN=<path>` points it at another file). The fixture is numbers only: `inputs` is base64 of N 8-bit RGB triples; each case has a share `code`, `keys` = `[key0, Δ1, Δ2, ramp]` as float32 values, and `out`, base64 of the N expected triples. The expected path is: decode each byte (exact inverse encode, then inverse ACES), divide by the reset code's absolute key colour (its white balance), round to float32, run the block at `E = 1` in float32, and store with `Uint8ClampedArray` rounding (ties to even). A case whose three band keys all equal the reset key returns its input unchanged. The test also checks each code packs to the fixture's keys within 1e-6. It allows a few channels to differ by one step, because the reference may round the tone-map constants differently from the textbook five.
 
 The GPU shader follows both flags through `gradeUniforms`. Update the oracle in `src/lib/grade.test.ts` only if you change the grade maths itself.
