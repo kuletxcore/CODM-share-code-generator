@@ -24,7 +24,7 @@ import { hashFor, readHash, shareUrl } from "@/lib/shareUrl";
 import { lookName, nameFor, remove as removeCode, save as saveCode } from "@/lib/myCodes";
 import MyCodesPanel, { useMyCodes } from "@/components/MyCodesPanel";
 import TonalScope from "@/components/TonalScope";
-import { rangeEdgeRaw, rangeRaw, swatchCss, zoneBri, zoneHue, zoneLabels, zoneSat, zoneTint } from "@/lib/panel";
+import { rangeEdgeRaw, swatchCss, zoneBri, zoneHue, zoneLabels, zoneSat, zoneTint } from "@/lib/panel";
 import { createGradeGpu, type GradeGpu } from "@/lib/gpuGrade";
 import { ScreenTestBar, ScreenTestProvider, useScreenTest } from "@/components/ScreenTest";
 import { DEFAULT_SAMPLE, loadSample, SAMPLES, type SampleId } from "@/lib/samples";
@@ -164,54 +164,6 @@ function Slider({
 }
 
 /** The Advanced Range bar: one track, two handles (Shadows end, Highlights start), 0–1000, no readout. */
-function RangeSlider({
-  lo,
-  hi,
-  onChange,
-}: {
-  lo: number;
-  hi: number;
-  onChange: (patch: { shadowPos?: number; highlightPos?: number }) => void;
-}) {
-  const thumb =
-    "pointer-events-none absolute inset-0 h-full w-full appearance-none bg-transparent [&::-webkit-slider-thumb]:pointer-events-auto [&::-moz-range-thumb]:pointer-events-auto";
-  return (
-    <div className="flex flex-col gap-1" role="group" aria-label="Range">
-      <span className="border-l-4 border-text pl-2 font-display text-lg font-bold uppercase tracking-wider">Range</span>
-      <div className="relative h-8">
-        <div
-          className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2"
-          style={{ background: "linear-gradient(90deg,#222,#bbb)" }}
-        />
-        <input
-          type="range"
-          className={`slider range-dual ${thumb}`}
-          min={0}
-          max={1000}
-          step={1}
-          value={Math.min(1000, Math.max(0, lo))}
-          aria-label="Shadows end"
-          onChange={(e) => onChange({ shadowPos: rangeRaw(Math.min(Number(e.target.value), hi)) })}
-        />
-        <input
-          type="range"
-          className={`slider range-dual ${thumb}`}
-          min={0}
-          max={1000}
-          step={1}
-          value={Math.min(1000, Math.max(0, hi))}
-          aria-label="Highlights start"
-          onChange={(e) => onChange({ highlightPos: rangeRaw(Math.max(Number(e.target.value), lo)) })}
-        />
-      </div>
-      <span className="flex justify-between font-display text-sm font-bold uppercase tracking-wider text-mute">
-        <span>Shadows</span>
-        <span>Highlights</span>
-      </span>
-    </div>
-  );
-}
-
 function DropZone({
   title,
   hint,
@@ -1074,22 +1026,6 @@ function Editor() {
                                   </button>
                                 ))}
                               </div>
-                            )}
-                            {k !== "global" && (
-                              <RangeSlider
-                                lo={settings.shadowPos}
-                                hi={settings.highlightPos}
-                                onChange={(r) =>
-                                  setSettings((s) => ({
-                                    ...s,
-                                    ...(r.shadowPos !== undefined && { shadowPos: r.shadowPos, shadowEdge: rangeEdgeRaw(r.shadowPos) }),
-                                    ...(r.highlightPos !== undefined && {
-                                      highlightPos: r.highlightPos,
-                                      highlightEdge: rangeEdgeRaw(r.highlightPos),
-                                    }),
-                                  }))
-                                }
-                              />
                             )}
                             <div className="grid grid-cols-4 gap-2" role="group" aria-label="Hue swatches">
                               {SWATCH_NAMES.map((name, i) => (

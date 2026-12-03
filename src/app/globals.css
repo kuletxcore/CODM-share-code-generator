@@ -203,11 +203,3 @@ input[type="range"].slider:focus-visible::-moz-range-thumb {
     transition-duration: 0.01ms !important;
   }
 }
-
-/* Range bar: two stacked inputs share one drawn track. */
-input[type="range"].slider.range-dual::-webkit-slider-runnable-track {
-  background: transparent;
-}
-input[type="range"].slider.range-dual::-moz-range-track {
-  background: transparent;
-}
