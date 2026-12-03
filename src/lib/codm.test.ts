@@ -19,6 +19,10 @@ import {
   encode,
   hueFrom,
   hueParts,
+  hueFromSlider,
+  gradePlan,
+  makeGradeBlock,
+  toLight,
   type Zone,
 } from "./codm.ts";
 
@@ -338,5 +342,82 @@ test("every Cranked code is a valid code that differs from its look", () => {
     assert.ok(s, `${l.name} (Cranked) decodes`);
     assert.equal(encode(s), l.cranked, `${l.name} (Cranked) round-trips`);
     assert.notEqual(l.cranked, l.code, `${l.name} (Cranked) is its own code`);
+  }
+});
+
+// Small seeded PRNG so the property loops below are repeatable.
+function rng(seed: number) {
+  return () => {
+    seed = (seed + 1831565813) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const randInt = (r: () => number) => {
+  const k = r();
+  if (k < 0.3) return Math.floor(r() * 61) - 30;
+  if (k < 0.6) return Math.floor(r() * 2001);
+  return Math.floor(r() * 4294967296) - 2147483648;
+};
+const randCode = (r: () => number) => Array.from({ length: 22 }, () => randInt(r)).join("_");
+
+test("extractCode: a hyphen glued to a word is not a minus sign", () => {
+  const rest = "300_1000_1500_" + Array(16).fill(0).join("_");
+  assert.equal(extractCode(`Name-1_1_30_${rest}`), `1_1_30_${rest}`);
+  assert.equal(extractCode(`x-1_1_30_${rest}`), `1_1_30_${rest}`);
+  const neg = `-1_1_30_${rest}`;
+  assert.equal(extractCode(neg), neg);
+  assert.equal(extractCode(`Hajin: ${neg}`), neg);
+  assert.equal(extractCode(`code=${neg}`), neg);
+  const r = checkCode(extractCode(neg)!);
+  assert.ok(r.ok && r.notes.some((n) => n.includes("Preset field -1")));
+  // Later negative fields still count.
+  assert.equal(extractCode(`Name-1_-1_30_${rest}`), `1_-1_30_${rest}`);
+});
+
+test("extractCode(prefix ending in a letter + code) == code", () => {
+  const r = rng(28);
+  for (let i = 0; i < 5000; i++) {
+    const c = randCode(r);
+    const letter = String.fromCharCode(97 + Math.floor(r() * 26));
+    for (const p of [letter, `${letter}-`, `Name ${letter}: `]) {
+      // A minus glued to a letter reads as a hyphen by design ("Name-1_..."),
+      // so a negative first field only survives behind ": ".
+      if (c.startsWith("-") && !p.endsWith(" ")) continue;
+      assert.equal(extractCode(p + c), c, p + c);
+    }
+  }
+});
+
+test("hue slider: writing back the shown value keeps an off-grid hue", () => {
+  for (let raw = 0; raw <= 1000; raw++) {
+    const deg = (raw / 1000) * 360;
+    const shown = Math.round(hueParts(deg).pos);
+    assert.equal(hueFromSlider(deg, shown), deg, `raw ${raw}`);
+  }
+  // raw 2 reads "Red 2"; moving the slider snaps to the grid as before.
+  const deg = (2 / 1000) * 360;
+  assert.equal(Math.round(hueParts(deg).pos), 2);
+  assert.equal(hueFromSlider(deg, 3), hueFrom(0, 3));
+});
+
+test("no legal code gives a non-finite pixel in f16 or f32", () => {
+  const r = rng(21);
+  const codes = [`0_1_30_300_1000_1500_0_0_0_-2147483648_0_0_0_1000_0_0_0_1000_0_0_0_1000`];
+  for (let i = 0; i < 1500; i++) codes.push(randCode(r));
+  const px = [0, 0.02, 0.2, 0.5, 0.8, 1];
+  for (const c of codes) {
+    const s = decode(c);
+    if (!s) continue;
+    for (const precision of ["f32", "f16"] as const) {
+      const block = makeGradeBlock(gradePlan(s, { precision }));
+      const o = [0, 0, 0];
+      for (const a of px)
+        for (const b of px) {
+          block(toLight(a), toLight(b), toLight(1 - a), o);
+          assert.ok(o.every(Number.isFinite), `${precision} ${c} -> ${o}`);
+        }
+    }
   }
 });

@@ -16,6 +16,7 @@ import {
   type ZoneKey,
   SWATCH_NAMES,
   hueFrom,
+  hueFromSlider,
   hueParts,
   LOOKS,
 } from "@/lib/codm";
@@ -1061,7 +1062,7 @@ function Editor() {
                               track={`linear-gradient(90deg,${hsl(hp.swatch * 45, 100, 50)},${hsl(hp.swatch * 45 + 45, 100, 50)})`}
                               onChange={(v) => {
                                 setHueHint((h) => ({ ...h, [k]: hp.swatch }));
-                                setZone(k, { hue: hueFrom(hp.swatch, v) });
+                                setZone(k, { hue: hueFromSlider(z.hue, v, hueHint[k]) });
                               }}
                             />
                             <Slider

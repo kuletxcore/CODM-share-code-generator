@@ -205,7 +205,12 @@ export function rangeKeys(r0: number, r1: number, r2: number, r3: number): [numb
 export function extractCode(text: string): string | null {
   // The run must be exactly 22 numbers: no number may touch it on either side,
   // or "5 " before a code would shift every value into the wrong slot.
-  const m = text.match(/(?<![\d-][\s,_]*)-?\d+(?:[\s,_]+-?\d+){21}(?![\s,_]*-?\d)/);
+  // A minus sign on the first number counts unless a letter or digit sits right
+  // before it: in "Name-1_1_..." or "x-35_..." the hyphen is punctuation, while
+  // "-1_...", "code=-1_..." and "x--35_..." keep the minus.
+  const m = text.match(
+    /(?:(?<!\d[\s,_]*|[A-Za-z0-9])-|(?<!\d[\s,_]*|(?:^|[^A-Za-z])-))\d+(?:[\s,_]+-?\d+){21}(?![\s,_]*-?\d)/,
+  );
   return m ? m[0].split(/[\s,_]+/).join("_") : null;
 }
 
@@ -233,6 +238,17 @@ export function hueParts(deg: number, prefer?: number): { swatch: number; pos: n
 }
 
 export const hueFrom = (swatch: number, pos: number) => swatch * 45 + pos * 0.45;
+
+/**
+ * Hue after the slider reports `v`. The slider shows a rounded position, so a
+ * hue off the 1.25-raw grid (raw 2 shows "Red 2") would move if the shown
+ * value were written back. When `v` is the value already shown, the hue is
+ * kept as is; any other value snaps to the grid.
+ */
+export function hueFromSlider(deg: number, v: number, prefer?: number): number {
+  const hp = hueParts(deg, prefer);
+  return v === Math.round(hp.pos) ? deg : hueFrom(hp.swatch, v);
+}
 
 // Colour helpers
 
@@ -762,6 +778,11 @@ function makeKey(zone: Zone, band: boolean): RawKey {
     c = bandTint(c);
     bri = constrain(bri, -1, 1);
     sat = constrain(sat, 0, 2);
+  } else {
+    // Simple saturation has no floor in game, but far below -2 (raw -2000)
+    // the factor overflows half floats and the f16 preview turns NaN. The
+    // picture is already fully inverted there, so the preview floors it.
+    sat = Math.max(sat, -2);
   }
   return { c, bri, sat };
 }
