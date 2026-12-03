@@ -1,4 +1,4 @@
-import { defaultSettings, gradeUniforms, type Settings } from "@/lib/codm";
+import { defaultSettings, gradeUniforms, type GradeOptions, type Settings } from "@/lib/codm";
 
 /*
  * applyGrade from codm.ts, run as a WebGL fragment shader. Same maths per
@@ -32,6 +32,7 @@ uniform float uSplitX;
 uniform vec3 uLuma;
 uniform float uSmooth;
 uniform float uGamma;
+uniform float uInvGamma;
 uniform float uWhite;
 // Game path (PIXEL_TRANSFER + packed keys). The B set is the pinned grade.
 uniform float uGame;
@@ -91,7 +92,8 @@ vec3 toLinear(vec3 srgb){
 }
 vec3 toEncoded(vec3 v){
   vec3 y = uTransfer > 0.5 ? max(v, 0.0) / (1.0 + max(v, 0.0)) : acesFwd(v);
-  return pow(max(y, 0.0), vec3(1.0 / uGamma));
+  // exp2(log2(y) * 0.4545f) as the game encodes; y is at least the floor on the ACES path.
+  return exp2(log2(max(y, vec3(1e-30))) * uInvGamma);
 }
 // Legacy fitted path, kept so USE_GAME_KEY_MODEL can be flipped.
 vec3 zone(vec3 v, vec3 tint, vec4 p, float k){
@@ -113,12 +115,13 @@ vec3 gradeLegacy(vec3 c, vec4 bands, vec3 tint[4], vec4 p[4]){
   return toEncoded(v);
 }
 vec3 gradeGame(vec3 c, vec4 k0, vec4 d1, vec4 d2, vec4 ramp){
-  vec3 v = toLinear(c);
+  // The decoded screenshot is E times scene light; grade scene light, then apply E again.
+  vec3 v = toLinear(c) / uExposure;
   float L = dot(v, uLuma709);
   float w1 = clamp(L * ramp.x + ramp.y, 0.0, 1.0);
   float w2 = clamp(L * ramp.z + ramp.w, 0.0, 1.0);
   vec4 key = k0 + d1 * w1 + d2 * w2;
-  v = mix(vec3(L), v, key.w) * key.rgb;
+  v = (v * key.w - (L * key.w - L)) * key.rgb;
   v *= max(uExposure, 0.0);
   return toEncoded(v);
 }
@@ -148,8 +151,11 @@ void main(){
 
 export type GradeGpu = {
   setSource: (src: HTMLCanvasElement) => void;
-  /** Grades with `s`; left of `split` shows the original, or the `pin` grade when given. */
-  render: (s: Settings, split: number, pin?: Settings | null) => void;
+  /**
+   * Grades with `s`; left of `split` shows the original, or the `pin` grade when given.
+   * `opts.exposure` is the scene exposure for both sides. `opts.precision` is CPU-only and ignored here.
+   */
+  render: (s: Settings, split: number, pin?: Settings | null, opts?: GradeOptions) => void;
   dispose: () => void;
 };
 
@@ -204,6 +210,7 @@ function init(canvas: HTMLCanvasElement): GradeGpu | null {
     uLuma = u("uLuma"),
     uSmooth = u("uSmooth"),
     uGamma = u("uGamma"),
+    uInvGamma = u("uInvGamma"),
     uWhite = u("uWhite"),
     uGame = u("uGame"),
     uKey0 = u("uKey0"),
@@ -233,14 +240,15 @@ function init(canvas: HTMLCanvasElement): GradeGpu | null {
       gl.viewport(0, 0, w, h);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
     },
-    render(s, split, pin) {
-      const g = gradeUniforms(s);
+    render(s, split, pin, opts) {
+      const g = gradeUniforms(s, opts);
       gl.uniform4fv(uBands, g.bands);
       gl.uniform3fv(uTint, g.tint);
       gl.uniform4fv(uP, g.params);
       gl.uniform3fv(uLuma, g.luma);
       gl.uniform1f(uSmooth, g.smooth);
       gl.uniform1f(uGamma, g.displayGamma);
+      gl.uniform1f(uInvGamma, g.invDisplayGamma);
       gl.uniform1f(uWhite, g.reinhardWhite);
       gl.uniform1f(uGame, g.useGameModel);
       gl.uniform4fv(uKey0, g.key0);
@@ -257,7 +265,7 @@ function init(canvas: HTMLCanvasElement): GradeGpu | null {
       gl.uniform1f(uNeutral, g.neutral);
       gl.uniform1f(uPin, pin ? 1 : 0);
       if (pin) {
-        const b = gradeUniforms(pin);
+        const b = gradeUniforms(pin, opts);
         gl.uniform4fv(uBandsB, b.bands);
         gl.uniform3fv(uTintB, b.tint);
         gl.uniform4fv(uPB, b.params);

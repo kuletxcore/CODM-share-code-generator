@@ -293,12 +293,28 @@ export const luma = (r: number, g: number, b: number) =>
  */
 export type PixelTransfer = "aces" | "reinhard-hdr";
 const PIXEL_TRANSFER: PixelTransfer = "aces";
-const DISPLAY_GAMMA = 2.2;
-const INV_DISPLAY_GAMMA = 1 / DISPLAY_GAMMA;
+/*
+ * Display encode after the tone map. "game" is exp2(log2(y) * 0.4545) with
+ * 0.4545 taken as a float32 constant (0.45449999…), which is not 1/2.2
+ * (0.45454546…). The screenshot decode uses the exact inverse exponent,
+ * 1 / float32(0.4545). "gamma-2.2" restores the earlier 1/2.2 encode.
+ */
+export type DisplayEncode = "game" | "gamma-2.2";
+const DISPLAY_ENCODE: DisplayEncode = "game";
+/** Encode exponent: y ↦ exp2(log2(y) · INV_DISPLAY_GAMMA). */
+const INV_DISPLAY_GAMMA = DISPLAY_ENCODE === "game" ? Math.fround(0.4545) : 1 / 2.2;
+/** Decode exponent, the exact inverse of the encode. */
+const DISPLAY_GAMMA = 1 / INV_DISPLAY_GAMMA;
+/** The earlier fitted curves (swatch table, display-gamma handles) were fitted with a 2.2 gamma; they keep it. */
+const LEGACY_GAMMA = 2.2;
 /** Display values at or above this would invert to infinite light on the Reinhard path. */
 const REINHARD_WHITE = 0.999;
-/** Exposure multiplied after the colour grade, before the tone map. */
-const EXPOSURE = 1;
+/**
+ * Default scene exposure E. The grade runs on scene light before exposure:
+ * a screenshot is decoded to E·c, divided by E, graded, then multiplied by
+ * max(E, 0) before the tone map. 1 keeps the earlier behaviour.
+ */
+export const DEFAULT_EXPOSURE = 1;
 // Standard Narkowicz ACES: y = x(ax+b) / (x(cx+d)+e)
 const ACES_A = 2.51;
 const ACES_B = 0.03;
@@ -314,7 +330,10 @@ const ACES_FLOOR = 1e-4;
  * is, and below about -0.012 the curve is positive again (a strongly
  * negative lane comes out bright, not black). The preview copies that.
  */
-const ACES_WHITE = 50.001;
+const ACES_WHITE_POINT = 50.001;
+/** The tone map adds this to the white point once more before clamping, in float32. */
+const ACES_WHITE_EPS = 0.001;
+const ACES_WHITE = Math.fround(Math.fround(ACES_WHITE_POINT) + Math.fround(ACES_WHITE_EPS));
 const SAT_TOP = USE_GAME_KEY_MODEL ? 2 : 1.75;
 const BRI_TOP = USE_GAME_KEY_MODEL ? 2 : 2.4;
 /** Earlier fit: Shadows Brightness pushed harder (~3.3×). The game model uses 2× for every zone. */
@@ -354,7 +373,7 @@ export function gameHue(h: number): [number, number, number] {
     f = x - i;
   const a = SWATCHES[i],
     b = SWATCHES[(i + 1) % 8];
-  return [0, 1, 2].map((c) => (a[c] + (b[c] - a[c]) * f) ** DISPLAY_GAMMA) as [number, number, number];
+  return [0, 1, 2].map((c) => (a[c] + (b[c] - a[c]) * f) ** LEGACY_GAMMA) as [number, number, number];
 }
 /** Display values above this would map to infinite light; 0.999 is ~500x. */
 /** 0..1 blend between two luma positions. Linear under the game model; smoothstep was the earlier fit. */
@@ -408,7 +427,12 @@ const LIGHT_LUT = Float64Array.from({ length: 256 }, (_, v) => toLight(v / 255))
 export function toDisplay(v: number) {
   // Only the Reinhard fit needs a non-negative input; the ACES path keeps negative lanes (see ACES_WHITE).
   const y = PIXEL_TRANSFER === "reinhard-hdr" ? Math.max(0, v) / (1 + Math.max(0, v)) : acesForward(v);
-  return Math.max(0, y) ** INV_DISPLAY_GAMMA;
+  return encodeDisplay(Math.max(0, y));
+}
+
+/** The display encode, y ↦ exp2(log2(y) · INV_DISPLAY_GAMMA); 0 stays 0. */
+export function encodeDisplay(y: number) {
+  return y > 0 ? 2 ** (Math.log2(y) * INV_DISPLAY_GAMMA) : 0;
 }
 
 /** Tint 0..100 to the weight given the hue colour. Linear under the game model; ^1.5 was the earlier fit. */
@@ -460,7 +484,7 @@ type Bands = { s0: number; s1: number; h0: number; h1: number };
 function thresholds(s: Settings): Bands {
   const at = (v: number) => {
     const x = clamp(v / 1000, 0, 1.5);
-    return RANGE_HANDLES_AS_DISPLAY_GAMMA ? x ** INV_DISPLAY_GAMMA : x;
+    return RANGE_HANDLES_AS_DISPLAY_GAMMA ? x ** (1 / LEGACY_GAMMA) : x;
   };
   const s0 = at(s.shadowPos);
   const s1 = Math.max(at(s.shadowEdge), s0 + 1e-6);
@@ -510,7 +534,73 @@ export type GradePlan = {
   live: Uint8Array;
   /** True when no zone can do anything, so the whole grade is a no-op. */
   neutral: boolean;
+  /** Scene exposure E (> 0): the decoded screenshot is divided by E before the ramps and multiplied by E after the key. */
+  exposure: number;
+  /** Arithmetic of the game-path pixel block: float32, or binary16 like a mediump GPU. */
+  precision: GradePrecision;
 };
+
+/** "f32" rounds every grade intermediate to float32; "f16" to IEEE binary16 (round to nearest, ties to even). */
+export type GradePrecision = "f32" | "f16";
+
+/** Preview-only inputs that are not part of a share code. */
+export type GradeOptions = {
+  /** Scene exposure E, default DEFAULT_EXPOSURE (1). Must be finite and above 0. */
+  exposure?: number;
+  /** Default "f32". */
+  precision?: GradePrecision;
+};
+
+function gradeOptions(o?: GradeOptions) {
+  const exposure = o?.exposure ?? DEFAULT_EXPOSURE;
+  if (!Number.isFinite(exposure) || exposure <= 0)
+    throw new RangeError(`exposure must be finite and above 0, got ${exposure}`);
+  const precision = o?.precision ?? "f32";
+  if (precision !== "f32" && precision !== "f16") throw new RangeError(`unknown precision ${precision}`);
+  return { exposure, precision };
+}
+
+const F16_MAX_FINITE_LIMIT = 65520; // values at or above round to infinity (65504 + half an ULP)
+const F16_MIN_NORMAL = 2 ** -14;
+const F16_SUBNORMAL_ULP = 2 ** -24;
+
+/** Round half to even, for a non-negative value. */
+function roundHalfEven(q: number) {
+  const f = Math.floor(q);
+  const d = q - f;
+  if (d > 0.5) return f + 1;
+  if (d < 0.5) return f;
+  return f % 2 === 0 ? f : f + 1;
+}
+
+/**
+ * Round a double to the nearest IEEE 754 binary16 value (ties to even),
+ * returned as a double. Rounds directly from the double, with no float32
+ * step, so there is no double rounding. Uses Math.f16round when the runtime
+ * has it.
+ */
+export function f16roundManual(x: number): number {
+  if (Number.isNaN(x) || x === 0 || !Number.isFinite(x)) return x;
+  const sign = x < 0 ? -1 : 1;
+  const a = Math.abs(x);
+  if (a >= F16_MAX_FINITE_LIMIT) return sign * Infinity;
+  if (a < F16_MIN_NORMAL) {
+    const r = roundHalfEven(a / F16_SUBNORMAL_ULP) * F16_SUBNORMAL_ULP;
+    return r === 0 ? sign * 0 : sign * r;
+  }
+  // Binary exponent straight from the double's bits; a is normal here (2^-14 ≤ a < 65520).
+  F16_VIEW.setFloat64(0, a);
+  const e = ((F16_VIEW.getUint32(0) >>> 20) & 0x7ff) - 1023;
+  const ulp = F16_ULP[e + 14];
+  return sign * roundHalfEven(a / ulp) * ulp;
+}
+const F16_VIEW = new DataView(new ArrayBuffer(8));
+/** ULP of a binary16 normal with exponent e, indexed by e + 14 (e = -14..15). */
+const F16_ULP = Float64Array.from({ length: 30 }, (_, i) => 2 ** (i - 14 - 10));
+
+const nativeF16 = (Math as unknown as { f16round?: (x: number) => number }).f16round;
+export const f16round: (x: number) => number =
+  typeof nativeF16 === "function" ? nativeF16 : f16roundManual;
 
 /** Zone order everywhere: shadows, midtones, highlights, then the Simple group. */
 function zoneList(s: Settings) {
@@ -771,7 +861,8 @@ export function previewKeys(s: Settings) {
   };
 }
 
-export function gradePlan(s: Settings): GradePlan {
+export function gradePlan(s: Settings, opts?: GradeOptions): GradePlan {
+  const { exposure, precision } = gradeOptions(opts);
   const b = thresholds(s);
   const zs = zoneList(s);
   const tint = new Float64Array(12);
@@ -819,12 +910,14 @@ export function gradePlan(s: Settings): GradePlan {
     neutral: USE_GAME_KEY_MODEL
       ? gameNeutral
       : !live[0] && !live[1] && !live[2] && !live[3],
+    exposure,
+    precision,
   };
 }
 
 /** Approximate preview of the filter. Operates in place on RGBA pixel data. */
-export function applyGrade(data: Uint8ClampedArray, s: Settings) {
-  paintGrade(data, gradePlan(s));
+export function applyGrade(data: Uint8ClampedArray, s: Settings, opts?: GradeOptions) {
+  paintGrade(data, gradePlan(s, opts));
 }
 
 /**
@@ -878,34 +971,90 @@ export function paintGrade(data: Uint8ClampedArray, plan: GradePlan) {
   }
 }
 
-/** Game path: interpolate one key from Rec.709 luma, sat then colour, then tone-map. */
+/** The game-path grade block's inputs: band keys and ramps as uploaded, in (r, g, b, sat) / (x, y, z, w) order. */
+export type GradeBlock = {
+  key0: ArrayLike<number>;
+  key1Delta: ArrayLike<number>;
+  key2Delta: ArrayLike<number>;
+  ramp: ArrayLike<number>;
+  exposure: number;
+  precision: GradePrecision;
+};
+
+/**
+ * Per-pixel grade on scene light (already divided by E), to a display value
+ * 0..1 per channel in `out`. Every intermediate is rounded with the chosen
+ * precision, one operation at a time (no fused multiply-add), uniforms
+ * included:
+ *
+ *   L  = dot(x, LUMA709)
+ *   w1 = sat(L·ramp.x + ramp.y), w2 = sat(L·ramp.z + ramp.w)
+ *   k  = key0 + key1Delta·w1 + key2Delta·w2
+ *   g  = (x·k.w − (L·k.w − L)) · k.rgb · max(E, 0)
+ *   y  = max(ACES(min(g, white)), floor)
+ *   out = exp2(log2(y) · INV_DISPLAY_GAMMA)
+ */
+export function makeGradeBlock(block: GradeBlock) {
+  const R = block.precision === "f16" ? f16round : Math.fround;
+  const k0 = Array.from(block.key0, R);
+  const d1 = Array.from(block.key1Delta, R);
+  const d2 = Array.from(block.key2Delta, R);
+  const rp = Array.from(block.ramp, R);
+  const c0 = R(LUMA709[0]),
+    c1 = R(LUMA709[1]),
+    c2 = R(LUMA709[2]);
+  const ev = Math.max(R(block.exposure), 0);
+  const top = R(R(ACES_WHITE_POINT) + R(ACES_WHITE_EPS));
+  const a = R(ACES_A),
+    b = R(ACES_B),
+    c = R(ACES_C),
+    d = R(ACES_D),
+    e = R(ACES_E),
+    floor = R(ACES_FLOOR),
+    inv = R(INV_DISPLAY_GAMMA);
+  const tone = (v: number) => {
+    v = R(ev * v);
+    const x = v < top ? v : top;
+    const n = R(x * R(R(a * x) + b));
+    const den = R(R(x * R(R(c * x) + d)) + e);
+    let y = R(n / den);
+    if (!(y > floor)) y = floor;
+    return R(2 ** R(R(Math.log2(y)) * inv));
+  };
+  return (r: number, g: number, bl: number, out: number[] | Float64Array) => {
+    r = R(r);
+    g = R(g);
+    bl = R(bl);
+    const L = R(R(R(R(r * c0) + R(g * c1))) + R(bl * c2));
+    const w1 = Math.min(1, Math.max(0, R(R(L * rp[0]) + rp[1])));
+    const w2 = Math.min(1, Math.max(0, R(R(L * rp[2]) + rp[3])));
+    const kr = R(R(d2[0] * w2) + R(R(d1[0] * w1) + k0[0]));
+    const kg = R(R(d2[1] * w2) + R(R(d1[1] * w1) + k0[1]));
+    const kb = R(R(d2[2] * w2) + R(R(d1[2] * w1) + k0[2]));
+    const ks = R(R(d2[3] * w2) + R(R(d1[3] * w1) + k0[3]));
+    const Ls = R(R(L * ks) - L);
+    out[0] = tone(R(kr * R(R(r * ks) - Ls)));
+    out[1] = tone(R(kg * R(R(g * ks) - Ls)));
+    out[2] = tone(R(kb * R(R(bl * ks) - Ls)));
+  };
+}
+
+/** Game path: decode, divide by E, interpolate one key from Rec.709 luma, sat then colour, times E, tone-map. */
 function paintGameGrade(data: Uint8ClampedArray, plan: GradePlan) {
-  const { key0, key1Delta, key2Delta, ramp } = plan;
-  const exp = Math.max(EXPOSURE, 0);
+  const px = makeGradeBlock(plan);
+  const E = plan.exposure;
+  const out = [0, 0, 0];
   for (let i = 0; i < data.length; i += 4) {
-    let r = LIGHT_LUT[data[i]],
-      g = LIGHT_LUT[data[i + 1]],
-      b = LIGHT_LUT[data[i + 2]];
-    const L = luma709(r, g, b);
-    const w1 = clamp(L * ramp[0] + ramp[1], 0, 1);
-    const w2 = clamp(L * ramp[2] + ramp[3], 0, 1);
-    const kr = key0[0] + key1Delta[0] * w1 + key2Delta[0] * w2;
-    const kg = key0[1] + key1Delta[1] * w1 + key2Delta[1] * w2;
-    const kb = key0[2] + key1Delta[2] * w1 + key2Delta[2] * w2;
-    const ks = key0[3] + key1Delta[3] * w1 + key2Delta[3] * w2;
-    // lerp(L, rgb, sat) then multiply by the key's colour (which includes brightness).
-    r = (L + (r - L) * ks) * kr * exp;
-    g = (L + (g - L) * ks) * kg * exp;
-    b = (L + (b - L) * ks) * kb * exp;
-    data[i] = toDisplay(r) * 255;
-    data[i + 1] = toDisplay(g) * 255;
-    data[i + 2] = toDisplay(b) * 255;
+    px(LIGHT_LUT[data[i]] / E, LIGHT_LUT[data[i + 1]] / E, LIGHT_LUT[data[i + 2]] / E, out);
+    data[i] = out[0] * 255;
+    data[i + 1] = out[1] * 255;
+    data[i + 2] = out[2] * 255;
   }
 }
 
 /** The per-zone inputs applyGrade uses, flattened for the GPU version of the same maths. */
-export function gradeUniforms(s: Settings) {
-  const p = gradePlan(s);
+export function gradeUniforms(s: Settings, opts?: GradeOptions) {
+  const p = gradePlan(s, opts);
   return {
     bands: [p.s0, p.s1, p.h0, p.h1],
     tint: Array.from(p.tint),
@@ -918,9 +1067,10 @@ export function gradeUniforms(s: Settings) {
     key2Delta: Array.from(p.key2Delta),
     ramp: Array.from(p.ramp),
     luma709: [...LUMA709] as [number, number, number],
-    exposure: EXPOSURE,
+    exposure: p.exposure,
     pixelTransfer: PIXEL_TRANSFER === "reinhard-hdr" ? 1 : 0,
     displayGamma: DISPLAY_GAMMA,
+    invDisplayGamma: INV_DISPLAY_GAMMA,
     reinhardWhite: REINHARD_WHITE,
     aces: [ACES_A, ACES_B, ACES_C, ACES_D] as [number, number, number, number],
     acesE: ACES_E,

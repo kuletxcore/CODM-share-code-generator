@@ -37,23 +37,23 @@ import {
  * `applyGrade` hoists per-zone constants out of the pixel loop and skips
  * neutral zones. That is only safe if it produces bit-identical pixels, so the
  * reference lives here rather than in a comment. It follows the in-game
- * game model (docs/GAME_MODEL_NOTES.md): one interpolated key per pixel,
- * Rec.709 luma ramps in linear light, saturation then colour, then the
- * standard Narkowicz ACES tone map (floored at 1e-4) and a 2.2 gamma.
+ * game model (docs/GAME_MODEL_NOTES.md): decode with the exact inverse of the
+ * display encode and of ACES, divide by the scene exposure E, one
+ * interpolated key per pixel from Rec.709 luma, saturation then colour, times
+ * max(E, 0), the standard Narkowicz ACES tone map (clamped at 50.001 + 0.001,
+ * floored at 1e-4) and exp2(log2(y) · float32(0.4545)). Every step after the
+ * decode is rounded to float32, one operation at a time.
  */
-function referenceGrade(data: Uint8ClampedArray, s: Settings) {
+function referenceGrade(data: Uint8ClampedArray, s: Settings, E = 1) {
+  const f = Math.fround;
   const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-  const luma709 = (r: number, g: number, b: number) => 0.2125 * r + 0.7154 * g + 0.0721 * b;
   const AA = 2.51,
     BB = 0.03,
     CC = 2.43,
     DD = 0.59,
     EE = 0.14,
     FLOOR = 1e-4;
-  const acesFwd = (x: number) => {
-    x = Math.min(x, 50.001);
-    return Math.max((x * (AA * x + BB)) / (x * (CC * x + DD) + EE), FLOOR);
-  };
+  const INV = f(0.4545);
   const acesInv = (y: number) => {
     if (y <= FLOOR) return 0;
     const cap = AA / CC;
@@ -68,8 +68,16 @@ function referenceGrade(data: Uint8ClampedArray, s: Settings) {
     const x = r1 > 0 ? r1 : r2;
     return x > 0 ? x : 0;
   };
-  const toLight = (x: number) => acesInv(clamp(x, 0, 1) ** 2.2);
-  const toDisplay = (v: number) => acesFwd(v) ** (1 / 2.2);
+  const toLight = (x: number) => acesInv(clamp(x, 0, 1) ** (1 / INV));
+  const top = f(f(50.001) + f(0.001));
+  const toDisplay = (v: number) => {
+    v = f(f(E) * v);
+    const x = Math.min(v, top);
+    const n = f(x * f(f(f(AA) * x) + f(BB)));
+    const d = f(f(x * f(f(f(CC) * x) + f(DD))) + f(EE));
+    const y = Math.max(f(n / d), f(FLOOR));
+    return f(2 ** f(f(Math.log2(y)) * INV));
+  };
   // The keys themselves are pinned against the research reference model by
   // the parity vectors below; this oracle only checks the per-pixel pass.
   const k = previewKeys(s);
@@ -84,24 +92,22 @@ function referenceGrade(data: Uint8ClampedArray, s: Settings) {
   const ident = (q: { r: number; g: number; b: number; s: number }) =>
     q.r === 1 && q.g === 1 && q.b === 1 && q.s === 1;
   if (ident(shadows) && ident(midtones) && ident(highlights)) return;
-  const [lx, ly, lz, lw] = k.ramp;
+  const [lx, ly, lz, lw] = k.ramp.map(f);
+  const L709 = [f(0.2125), f(0.7154), f(0.0721)];
+  const key = (c: "r" | "g" | "b" | "s", w1: number, w2: number) =>
+    f(f(k.key2Delta[c] * w2) + f(f(k.key1Delta[c] * w1) + k.key0[c]));
   for (let i = 0; i < data.length; i += 4) {
-    let r = toLight(data[i] / 255),
-      g = toLight(data[i + 1] / 255),
-      b = toLight(data[i + 2] / 255);
-    const L = luma709(r, g, b);
-    const w1 = clamp(L * lx + ly, 0, 1);
-    const w2 = clamp(L * lz + lw, 0, 1);
-    const kr = k.key0.r + k.key1Delta.r * w1 + k.key2Delta.r * w2;
-    const kg = k.key0.g + k.key1Delta.g * w1 + k.key2Delta.g * w2;
-    const kb = k.key0.b + k.key1Delta.b * w1 + k.key2Delta.b * w2;
-    const ks = k.key0.s + k.key1Delta.s * w1 + k.key2Delta.s * w2;
-    r = (L + (r - L) * ks) * kr;
-    g = (L + (g - L) * ks) * kg;
-    b = (L + (b - L) * ks) * kb;
-    data[i] = toDisplay(r) * 255;
-    data[i + 1] = toDisplay(g) * 255;
-    data[i + 2] = toDisplay(b) * 255;
+    const r = f(toLight(data[i] / 255) / E),
+      g = f(toLight(data[i + 1] / 255) / E),
+      b = f(toLight(data[i + 2] / 255) / E);
+    const L = f(f(f(r * L709[0]) + f(g * L709[1])) + f(b * L709[2]));
+    const w1 = clamp(f(f(L * lx) + ly), 0, 1);
+    const w2 = clamp(f(f(L * lz) + lw), 0, 1);
+    const ks = key("s", w1, w2);
+    const Ls = f(f(L * ks) - L);
+    data[i] = toDisplay(f(key("r", w1, w2) * f(f(r * ks) - Ls))) * 255;
+    data[i + 1] = toDisplay(f(key("g", w1, w2) * f(f(g * ks) - Ls))) * 255;
+    data[i + 2] = toDisplay(f(key("b", w1, w2) * f(f(b * ks) - Ls))) * 255;
   }
 }
 
@@ -137,11 +143,11 @@ function randomised(seed: number): Settings {
   return s;
 }
 
-function assertSameGrade(s: Settings, label: string) {
+function assertSameGrade(s: Settings, label: string, E = 1) {
   const a = fixture();
   const b = new Uint8ClampedArray(a);
-  referenceGrade(a, s);
-  applyGrade(b, s);
+  referenceGrade(a, s, E);
+  applyGrade(b, s, { exposure: E });
   for (let i = 0; i < a.length; i++) {
     assert.equal(b[i], a[i], `${label}: channel ${i} differs (${b[i]} vs ${a[i]})`);
   }
@@ -160,6 +166,8 @@ test("applyGrade is bit-identical to the unoptimised reference", () => {
   }
   assertSameGrade(defaultSettings(), "default");
   for (let seed = 1; seed <= 25; seed++) assertSameGrade(randomised(seed), `random ${seed}`);
+  for (const E of [0.5, 1.05, 1.3, 1.52, 2])
+    for (let seed = 1; seed <= 6; seed++) assertSameGrade(randomised(seed), `random ${seed} at E ${E}`, E);
 });
 
 test("paintGrade with a prebuilt plan matches applyGrade", () => {
@@ -351,8 +359,10 @@ test("the tone map clamps from above only: negative lanes go through the curve",
   assert.equal(acesForward(-0.005), 1e-4);
   assert.ok(Math.abs(acesForward(-0.5) - f(-0.5)) < 1e-15);
   assert.ok(acesForward(-0.5) > 1);
-  // Above the white point the input is held at 50.001.
-  assert.equal(acesForward(1e6), f(50.001));
+  // Above the white point the input is held at 50.001 + 0.001 (float32 sum, about 50.002).
+  const top = Math.fround(Math.fround(50.001) + Math.fround(0.001));
+  assert.ok(Math.abs(top - 50.002) < 1e-5);
+  assert.equal(acesForward(1e6), f(top));
   // Saturation 2 on a saturated red pushes green and blue below zero; flooring them would give ~4/255.
   const s = defaultSettings();
   s.zones.global = { hue: 0, tint: 0, sat: 100, bri: 50 };
