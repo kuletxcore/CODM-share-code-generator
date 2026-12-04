@@ -24,7 +24,7 @@ import { hashFor, readHash, shareUrl } from "@/lib/shareUrl";
 import { lookName, nameFor, remove as removeCode, save as saveCode } from "@/lib/myCodes";
 import MyCodesPanel, { useMyCodes } from "@/components/MyCodesPanel";
 import TonalScope from "@/components/TonalScope";
-import { rangeEdgeRaw, swatchCss, zoneBri, zoneHue, zoneLabels, zoneSat, zoneTint } from "@/lib/panel";
+import { rangeEdgeRaw, swatchCss, zoneBri, zoneHue, zonePositions, zoneSat, zoneTint } from "@/lib/panel";
 import { createGradeGpu, type GradeGpu } from "@/lib/gpuGrade";
 import { ScreenTestBar, ScreenTestProvider, useScreenTest } from "@/components/ScreenTest";
 import { DEFAULT_SAMPLE, loadSample, SAMPLES, type SampleId } from "@/lib/samples";
@@ -120,7 +120,7 @@ function sampleCanvas() {
 
 // Small UI pieces
 
-/** One Customize Color slider: label left, integer 0–100 readout right, bar below (as in game). */
+/** One Customize Color slider: label left, readout right, bar below (as in game). The handle is continuous; the readout rounds to nearest. */
 function Slider({
   label,
   value,
@@ -141,7 +141,7 @@ function Slider({
       <span className="flex items-baseline justify-between font-display text-sm font-bold uppercase tracking-wider">
         <span className="text-text">{label}</span>
         <output className="font-mono tabular-nums text-text" aria-label={`${label} value`}>
-          {value}
+          {Math.round(value)}
         </output>
       </span>
       <input
@@ -149,13 +149,13 @@ function Slider({
         className="slider"
         min={min}
         max={max}
-        step={1}
+        step="any"
         value={value}
-        aria-valuetext={String(value)}
+        aria-valuetext={String(Math.round(value))}
         style={{ ["--track" as string]: track }}
         onChange={(e) => {
           const v = Number(e.target.value);
-          // Writing back the value already shown would move an off-grid raw value.
+          // Writing back the current position would move the saved raw value.
           if (v !== value) onChange(v);
         }}
       />
@@ -1023,7 +1023,7 @@ function Editor() {
                     {                      (() => {
                         const k = panel;
                         const z = settings.zones[k];
-                        const lb = zoneLabels(z, hueHint[k]);
+                        const lb = zonePositions(z, hueHint[k]);
                         return (
                           <div className="flex flex-col gap-3">
                             {k === "global" && (

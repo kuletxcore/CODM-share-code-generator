@@ -1,8 +1,8 @@
 // Customize Color panel: the in-game sliders and the raw share-code values
 // they write.
 //
-// Every slider shows an integer 0–100. The game keeps the slider as a 0–1
-// float, builds the colour key in float32 and saves `key × 1000`, truncated
+// Every slider is continuous: the game keeps its position as a 0–1 float and
+// shows it rounded to the nearest integer 0–100. It builds the colour key in float32 and saves `key × 1000`, truncated
 // toward zero. The functions here repeat that arithmetic with Math.fround, so
 // a value picked on a Filter Lab slider writes the same integer the game
 // would. Shown labels round to nearest.
@@ -41,18 +41,25 @@ export function hueControl(raw: number, prefer?: number): { swatch: number; pos:
   const h = Math.min(1000, Math.max(0, raw));
   if (prefer !== undefined && Math.abs(h - (prefer + 1) * 125) < 0.5) return { swatch: prefer, pos: 100 };
   const swatch = Math.min(SWATCH_COUNT - 1, Math.floor(h / 125 + 1e-9));
-  return { swatch, pos: label((h - swatch * 125) / 1.25) };
+  return { swatch, pos: (h - swatch * 125) / 1.25 };
+}
+
+/** Continuous slider positions (0–100, unrounded) for a zone: where each handle sits. */
+export function zonePositions(z: Zone, prefer?: number) {
+  const hp = hueControl((z.hue / 360) * 1000, prefer);
+  const clamp = (x: number) => Math.min(100, Math.max(0, x));
+  return { swatch: hp.swatch, hue: hp.pos, tint: Math.max(1, clamp(z.tint)), sat: clamp(z.sat), bri: clamp(z.bri) };
 }
 
 /** The four labels the panel shows for a zone. Tint reads at least 1. */
 export function zoneLabels(z: Zone, prefer?: number) {
-  const hp = hueControl((z.hue / 360) * 1000, prefer);
+  const p = zonePositions(z, prefer);
   return {
-    swatch: hp.swatch,
-    hue: hp.pos,
-    tint: Math.max(1, label(z.tint)),
-    sat: label(z.sat),
-    bri: label(z.bri),
+    swatch: p.swatch,
+    hue: label(p.hue),
+    tint: Math.max(1, label(p.tint)),
+    sat: label(p.sat),
+    bri: label(p.bri),
   };
 }
 
