@@ -79,43 +79,122 @@ export function encode(s: Settings): string {
   return out.map((n) => Math.round(n)).join("_");
 }
 
-/** Raw range of each value in a zone group, in code order (hue, tint, bri, sat). */
-const ZONE_RANGES: [number, number][] = [
-  [0, 1000],
-  [0, 1000],
-  [-1000, 1000],
-  [0, 2000],
-];
+/**
+ * Whitespace the game's field parser skips around a number: the .NET
+ * `Char.IsWhiteSpace` set of its runtime, which predates Unicode 6.3, so it
+ * still holds U+180E. It does not hold U+FEFF or U+200B, which JavaScript's
+ * `trim()` would strip.
+ */
+const GAME_WS =
+  "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u180e\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+/**
+ * One field: optional whitespace, one optional sign, ASCII digits, optional
+ * whitespace. A NUL character ends the field early, so anything after it is
+ * ignored (read from the game's parser, not yet tested in game).
+ */
+const FIELD_RE = new RegExp(`^[${GAME_WS}]*([+-]?[0-9]+)[${GAME_WS}]*(?:\\u0000[^]*)?$`);
+const INT32_MIN = -2147483648;
+const INT32_MAX = 2147483647;
 
 /**
- * Parses a share code. Returns null unless it is exactly 22 integers with every
- * documented value in range, so a truncated paste ("…_0_0_") or a typo can't
- * load as a washed-out grade. The Range handles run 0-1000, the ends of the bar;
- * the game itself refuses a handle past 1000 and imports the default instead.
- * The falloffs only have to be non-negative: the game writes handle + 100 after
- * a drag, but the reset state has 1500, so no tighter limit is known.
+ * Splits a share code the way the game does: on "_", exactly 22 parts, each a
+ * signed 32-bit decimal integer. No range checks happen here, as in the game,
+ * whose import stores whatever parses and only clamps later, when it renders.
+ * Returns null when the game would reject the code ("invalid share code").
+ */
+export function parseFields(code: string): number[] | null {
+  const parts = code.split("_");
+  if (parts.length !== 22) return null;
+  const out: number[] = [];
+  for (const p of parts) {
+    const m = FIELD_RE.exec(p);
+    if (!m) return null;
+    const v = Number(m[1]);
+    if (!Number.isSafeInteger(v) || v < INT32_MIN || v > INT32_MAX) return null;
+    out.push(v === 0 ? 0 : v); // no -0
+  }
+  return out;
+}
+
+export type CodeCheck =
+  | { ok: true; settings: Settings; notes: string[] }
+  | { ok: false; reason: string; notes: string[] };
+
+/**
+ * Reads a share code and says what the game does with it. The game accepts
+ * any 22 integers; this returns the settings it would render, with values the
+ * game clamps already clamped, plus a note for every value it changed. It
+ * returns ok: false when the game rejects the code, or when the game accepts
+ * it but renders something the preview can't show (no grade at all, or a
+ * tint outside 0-100%). A hue outside -166..1166 is kept and renders black.
+ */
+export function checkCode(code: string): CodeCheck {
+  const notes: string[] = [];
+  const n = parseFields(code);
+  if (!n) return { ok: false, reason: "The game rejects this: it needs exactly 22 whole numbers joined by _.", notes };
+  // In-game imports with 5 and 7 here were accepted; what the style dropdown
+  // shows for them is untested, so the preview still grades from the fields.
+  if (n[0] < 0 || n[0] > 4)
+    notes.push(`Preset field ${n[0]} is outside 0-4; the game accepts it, but what it shows in the style dropdown is untested.`);
+  const s = defaultSettings();
+  s.preset = n[0];
+  // The second number only marks the slot as saved; any value imports.
+  if (n[1] !== 0 && n[1] !== 1) notes.push(`The second number (${n[1]}) is only a marker; read as 1.`);
+  s.enabled = n[1] === 0 ? 0 : 1;
+  // Range: the game clamps each value to 0-5000 when it renders. Customize
+  // Color shows only 0-1000 on its bar, so opening it moves a handle past 1000.
+  const range = n.slice(2, 6).map((v, i) => {
+    const c = clamp(v, 0, 5000);
+    if (c !== v) notes.push(`Range value ${i + 1} (${v}) is clamped to ${c}.`);
+    else if ((i === 0 || i === 2) && v > 1000)
+      notes.push(`Range handle ${v} is past the bar; opening Customize Color in game moves it to 1000.`);
+    return c;
+  });
+  [s.shadowPos, s.shadowEdge, s.highlightPos, s.highlightEdge] = range;
+  for (const [i, k] of ZONES.entries()) {
+    const o = 6 + i * 4;
+    const [rawHue, tint, bri, sat] = n.slice(o, o + 4);
+    let hue = rawHue;
+    if (tint < 0 || tint > 1000) {
+      return { ok: false, reason: `${k} tint ${tint} is outside 0-1000; the game renders it unclamped.`, notes };
+    }
+    if (hue < -166 || hue > 1166) {
+      if (tint !== 0) {
+        // Kept raw: the key maths turns it black, as the game does.
+        notes.push(`${k} hue ${hue} is outside -166 to 1166; the game turns that zone's colour black.`);
+      } else {
+        notes.push(`${k} hue ${hue} has no effect at tint 0; read as 0.`);
+        hue = 0;
+      }
+    } else if (hue < 0 || hue > 1000) {
+      const w = hue < 0 ? hue + 1000 : hue - 1000;
+      notes.push(`${k} hue ${hue} wraps to ${w}.`);
+      hue = w;
+    }
+    const b = clamp(bri, -1000, 1000);
+    if (b !== bri) notes.push(`${k} brightness ${bri} is clamped to ${b}.`);
+    // Simple saturation has no floor in game: -500 draws as a -0.5 factor
+    // (colours invert at half strength). Band saturation stays 0-2000.
+    const t = k === "global" ? Math.min(sat, 2000) : clamp(sat, 0, 2000);
+    if (t !== sat) notes.push(`${k} saturation ${sat} is clamped to ${t}.`);
+    else if (sat < 0) notes.push(`${k} saturation ${sat} is below 0; the game inverts colours instead of greying them.`);
+    s.zones[k] = { hue: (hue / 1000) * 360, tint: tint / 10, bri: b / 20 + 50, sat: t / 20 };
+  }
+  return { ok: true, settings: s, notes };
+}
+
+/**
+ * Parses a share code into the settings the game renders, or null when the
+ * game rejects it or the preview can't show it (see `checkCode`).
  */
 export function decode(code: string): Settings | null {
-  const parts = code.trim().split("_");
-  if (parts.length !== 22 || parts.some((p) => !/^-?\d{1,5}$/.test(p))) return null;
-  const n = parts.map(Number);
-  const inRange = (v: number, [lo, hi]: [number, number]) => v >= lo && v <= hi;
-  if (!inRange(n[0], [0, 4]) || !inRange(n[1], [0, 1])) return null;
-  if (!inRange(n[2], [0, 1000]) || !inRange(n[4], [0, 1000])) return null;
-  if (n[3] < 0 || n[5] < 0) return null;
-  for (let i = 6; i < 22; i++) if (!inRange(n[i], ZONE_RANGES[(i - 6) % 4])) return null;
-  const s = defaultSettings();
-  [s.preset, s.enabled, s.shadowPos, s.shadowEdge, s.highlightPos, s.highlightEdge] = n;
-  ZONES.forEach((k, i) => {
-    const o = 6 + i * 4;
-    s.zones[k] = {
-      hue: (n[o] / 1000) * 360,
-      tint: n[o + 1] / 10,
-      bri: n[o + 2] / 20 + 50,
-      sat: n[o + 3] / 20,
-    };
-  });
-  return s;
+  const r = checkCode(code);
+  return r.ok ? r.settings : null;
+}
+
+/** The game's Range repair. Alias of `rangeEdges` (float32, see there). */
+export function rangeKeys(r0: number, r1: number, r2: number, r3: number): [number, number, number, number] {
+  return rangeEdges(r0, r1, r2, r3);
 }
 
 /**
@@ -126,7 +205,12 @@ export function decode(code: string): Settings | null {
 export function extractCode(text: string): string | null {
   // The run must be exactly 22 numbers: no number may touch it on either side,
   // or "5 " before a code would shift every value into the wrong slot.
-  const m = text.match(/(?<![\d-][\s,_]*)-?\d+(?:[\s,_]+-?\d+){21}(?![\s,_]*-?\d)/);
+  // A minus sign on the first number counts unless a letter or digit sits right
+  // before it: in "Name-1_1_..." or "x-35_..." the hyphen is punctuation, while
+  // "-1_...", "code=-1_..." and "x--35_..." keep the minus.
+  const m = text.match(
+    /(?:(?<!\d[\s,_]*|[A-Za-z0-9])-|(?<!\d[\s,_]*|(?:^|[^A-Za-z])-))\d+(?:[\s,_]+-?\d+){21}(?![\s,_]*-?\d)/,
+  );
   return m ? m[0].split(/[\s,_]+/).join("_") : null;
 }
 
@@ -154,6 +238,17 @@ export function hueParts(deg: number, prefer?: number): { swatch: number; pos: n
 }
 
 export const hueFrom = (swatch: number, pos: number) => swatch * 45 + pos * 0.45;
+
+/**
+ * Hue after the slider reports `v`. The slider shows a rounded position, so a
+ * hue off the 1.25-raw grid (raw 2 shows "Red 2") would move if the shown
+ * value were written back. When `v` is the value already shown, the hue is
+ * kept as is; any other value snaps to the grid.
+ */
+export function hueFromSlider(deg: number, v: number, prefer?: number): number {
+  const hp = hueParts(deg, prefer);
+  return v === Math.round(hp.pos) ? deg : hueFrom(hp.swatch, v);
+}
 
 // Colour helpers
 
@@ -214,20 +309,57 @@ export const luma = (r: number, g: number, b: number) =>
  */
 export type PixelTransfer = "aces" | "reinhard-hdr";
 const PIXEL_TRANSFER: PixelTransfer = "aces";
-const DISPLAY_GAMMA = 2.2;
-const INV_DISPLAY_GAMMA = 1 / DISPLAY_GAMMA;
+/*
+ * Display encode after the tone map. "game" is exp2(log2(y) * 0.4545) with
+ * 0.4545 taken as a float32 constant (0.45449999…), which is not 1/2.2
+ * (0.45454546…). The screenshot decode uses the exact inverse exponent,
+ * 1 / float32(0.4545). "gamma-2.2" restores the earlier 1/2.2 encode.
+ */
+export type DisplayEncode = "game" | "gamma-2.2";
+const DISPLAY_ENCODE: DisplayEncode = "game";
+/** Encode exponent: y ↦ exp2(log2(y) · INV_DISPLAY_GAMMA). */
+const INV_DISPLAY_GAMMA = DISPLAY_ENCODE === "game" ? Math.fround(0.4545) : 1 / 2.2;
+/** Decode exponent, the exact inverse of the encode. */
+const DISPLAY_GAMMA = 1 / INV_DISPLAY_GAMMA;
+/** The earlier fitted curves (swatch table, display-gamma handles) were fitted with a 2.2 gamma; they keep it. */
+const LEGACY_GAMMA = 2.2;
 /** Display values at or above this would invert to infinite light on the Reinhard path. */
 const REINHARD_WHITE = 0.999;
-/** Exposure multiplied after the colour grade, before the tone map. */
-const EXPOSURE = 1;
-// Standard Narkowicz ACES: y = x(ax+b) / (x(cx+d)+e)
-const ACES_A = 2.51;
-const ACES_B = 0.03;
-const ACES_C = 2.43;
-const ACES_D = 0.59;
+/**
+ * Default scene exposure E. The grade runs on scene light before exposure:
+ * a screenshot is decoded to E·c, divided by E, graded, then multiplied by
+ * max(E, 0) before the tone map. 1 keeps the earlier behaviour.
+ */
+export const DEFAULT_EXPOSURE = 1;
+/*
+ * Narkowicz ACES: y = x(ax+b) / (x(cx+d)+e), e = 0.14. The game's a..d are
+ * the textbook (2.51, 0.03, 2.43, 0.59) divided by e, truncated to six
+ * significant digits, then multiplied back by e in float32, so they sit a
+ * few float32 steps below the textbook values (2.50999, 0.0299999, ...).
+ */
 const ACES_E = 0.14;
+const acesCoef = (textbook: number) => {
+  const q = textbook / ACES_E;
+  const p = 10 ** (5 - Math.floor(Math.log10(q)));
+  return Math.fround(Math.fround(Math.floor(q * p + 1e-9) / p) * Math.fround(ACES_E));
+};
+const ACES_A = acesCoef(2.51);
+const ACES_B = acesCoef(0.03);
+const ACES_C = acesCoef(2.43);
+const ACES_D = acesCoef(0.59);
 /** Forward tone map is floored here before gamma encode; values at or below it have no unique inverse. */
 const ACES_FLOOR = 1e-4;
+/**
+ * The tone map clamps its input from above only, at a white point of 50
+ * plus a small epsilon. It has no lower clamp: a lane pushed below zero by
+ * saturation above 1 or a negative key goes through the rational curve as
+ * is, and below about -0.012 the curve is positive again (a strongly
+ * negative lane comes out bright, not black). The preview copies that.
+ */
+const ACES_WHITE_POINT = 50.001;
+/** The tone map adds this to the white point once more before clamping, in float32. */
+const ACES_WHITE_EPS = 0.001;
+const ACES_WHITE = Math.fround(Math.fround(ACES_WHITE_POINT) + Math.fround(ACES_WHITE_EPS));
 const SAT_TOP = USE_GAME_KEY_MODEL ? 2 : 1.75;
 const BRI_TOP = USE_GAME_KEY_MODEL ? 2 : 2.4;
 /** Earlier fit: Shadows Brightness pushed harder (~3.3×). The game model uses 2× for every zone. */
@@ -267,7 +399,7 @@ export function gameHue(h: number): [number, number, number] {
     f = x - i;
   const a = SWATCHES[i],
     b = SWATCHES[(i + 1) % 8];
-  return [0, 1, 2].map((c) => (a[c] + (b[c] - a[c]) * f) ** DISPLAY_GAMMA) as [number, number, number];
+  return [0, 1, 2].map((c) => (a[c] + (b[c] - a[c]) * f) ** LEGACY_GAMMA) as [number, number, number];
 }
 /** Display values above this would map to infinite light; 0.999 is ~500x. */
 /** 0..1 blend between two luma positions. Linear under the game model; smoothstep was the earlier fit. */
@@ -276,9 +408,9 @@ export const bandMix = (a: number, b: number, x: number) => {
   return USE_LINEAR_RAMPS ? t : t * t * (3 - 2 * t);
 };
 
-/** Standard Narkowicz ACES tone map, per channel, floored at ACES_FLOOR. */
+/** Standard Narkowicz ACES tone map, per channel: clamped above at ACES_WHITE only, floored at ACES_FLOOR. */
 export function acesForward(x: number) {
-  if (x <= 0) return ACES_FLOOR;
+  if (x > ACES_WHITE) x = ACES_WHITE;
   const y = (x * (ACES_A * x + ACES_B)) / (x * (ACES_C * x + ACES_D) + ACES_E);
   return Math.max(y, ACES_FLOOR);
 }
@@ -319,9 +451,14 @@ export function toLight(x: number) {
 const LIGHT_LUT = Float64Array.from({ length: 256 }, (_, v) => toLight(v / 255));
 
 export function toDisplay(v: number) {
-  const x = Math.max(0, v);
-  const y = PIXEL_TRANSFER === "reinhard-hdr" ? x / (1 + x) : acesForward(x);
-  return Math.max(0, y) ** INV_DISPLAY_GAMMA;
+  // Only the Reinhard fit needs a non-negative input; the ACES path keeps negative lanes (see ACES_WHITE).
+  const y = PIXEL_TRANSFER === "reinhard-hdr" ? Math.max(0, v) / (1 + Math.max(0, v)) : acesForward(v);
+  return encodeDisplay(Math.max(0, y));
+}
+
+/** The display encode, y ↦ exp2(log2(y) · INV_DISPLAY_GAMMA); 0 stays 0. */
+export function encodeDisplay(y: number) {
+  return y > 0 ? 2 ** (Math.log2(y) * INV_DISPLAY_GAMMA) : 0;
 }
 
 /** Tint 0..100 to the weight given the hue colour. Linear under the game model; ^1.5 was the earlier fit. */
@@ -373,7 +510,7 @@ type Bands = { s0: number; s1: number; h0: number; h1: number };
 function thresholds(s: Settings): Bands {
   const at = (v: number) => {
     const x = clamp(v / 1000, 0, 1.5);
-    return RANGE_HANDLES_AS_DISPLAY_GAMMA ? x ** INV_DISPLAY_GAMMA : x;
+    return RANGE_HANDLES_AS_DISPLAY_GAMMA ? x ** (1 / LEGACY_GAMMA) : x;
   };
   const s0 = at(s.shadowPos);
   const s1 = Math.max(at(s.shadowEdge), s0 + 1e-6);
@@ -423,7 +560,73 @@ export type GradePlan = {
   live: Uint8Array;
   /** True when no zone can do anything, so the whole grade is a no-op. */
   neutral: boolean;
+  /** Scene exposure E (> 0): the decoded screenshot is divided by E before the ramps and multiplied by E after the key. */
+  exposure: number;
+  /** Arithmetic of the game-path pixel block: float32, or binary16 like a mediump GPU. */
+  precision: GradePrecision;
 };
+
+/** "f32" rounds every grade intermediate to float32; "f16" to IEEE binary16 (round to nearest, ties to even). */
+export type GradePrecision = "f32" | "f16";
+
+/** Preview-only inputs that are not part of a share code. */
+export type GradeOptions = {
+  /** Scene exposure E, default DEFAULT_EXPOSURE (1). Must be finite and above 0. */
+  exposure?: number;
+  /** Default "f32". */
+  precision?: GradePrecision;
+};
+
+function gradeOptions(o?: GradeOptions) {
+  const exposure = o?.exposure ?? DEFAULT_EXPOSURE;
+  if (!Number.isFinite(exposure) || exposure <= 0)
+    throw new RangeError(`exposure must be finite and above 0, got ${exposure}`);
+  const precision = o?.precision ?? "f32";
+  if (precision !== "f32" && precision !== "f16") throw new RangeError(`unknown precision ${precision}`);
+  return { exposure, precision };
+}
+
+const F16_MAX_FINITE_LIMIT = 65520; // values at or above round to infinity (65504 + half an ULP)
+const F16_MIN_NORMAL = 2 ** -14;
+const F16_SUBNORMAL_ULP = 2 ** -24;
+
+/** Round half to even, for a non-negative value. */
+function roundHalfEven(q: number) {
+  const f = Math.floor(q);
+  const d = q - f;
+  if (d > 0.5) return f + 1;
+  if (d < 0.5) return f;
+  return f % 2 === 0 ? f : f + 1;
+}
+
+/**
+ * Round a double to the nearest IEEE 754 binary16 value (ties to even),
+ * returned as a double. Rounds directly from the double, with no float32
+ * step, so there is no double rounding. Uses Math.f16round when the runtime
+ * has it.
+ */
+export function f16roundManual(x: number): number {
+  if (Number.isNaN(x) || x === 0 || !Number.isFinite(x)) return x;
+  const sign = x < 0 ? -1 : 1;
+  const a = Math.abs(x);
+  if (a >= F16_MAX_FINITE_LIMIT) return sign * Infinity;
+  if (a < F16_MIN_NORMAL) {
+    const r = roundHalfEven(a / F16_SUBNORMAL_ULP) * F16_SUBNORMAL_ULP;
+    return r === 0 ? sign * 0 : sign * r;
+  }
+  // Binary exponent straight from the double's bits; a is normal here (2^-14 ≤ a < 65520).
+  F16_VIEW.setFloat64(0, a);
+  const e = ((F16_VIEW.getUint32(0) >>> 20) & 0x7ff) - 1023;
+  const ulp = F16_ULP[e + 14];
+  return sign * roundHalfEven(a / ulp) * ulp;
+}
+const F16_VIEW = new DataView(new ArrayBuffer(8));
+/** ULP of a binary16 normal with exponent e, indexed by e + 14 (e = -14..15). */
+const F16_ULP = Float64Array.from({ length: 30 }, (_, i) => 2 ** (i - 14 - 10));
+
+const nativeF16 = (Math as unknown as { f16round?: (x: number) => number }).f16round;
+export const f16round: (x: number) => number =
+  typeof nativeF16 === "function" ? nativeF16 : f16roundManual;
 
 /** Zone order everywhere: shadows, midtones, highlights, then the Simple group. */
 function zoneList(s: Settings) {
@@ -436,62 +639,221 @@ function zoneTint(hue: number) {
 
 type Key4 = { r: number; g: number; b: number; s: number };
 
-function makeKey(zone: Zone, darken: boolean): Key4 {
-  const t = clamp(zone.tint / 100, 0, 1);
-  const c = hsvToRgb(zone.hue, t, 1);
-  let r = c[0],
-    g = c[1],
-    b = c[2];
-  if (darken) {
-    // Tint 0 is a true no-op (Rec.601 of white is not exactly 1 in IEEE floats).
-    const y = t === 0 ? 1 : luma601(r, g, b);
-    r *= y;
-    g *= y;
-    b *= y;
-  }
-  const gain = briGain(zone.bri);
-  return { r: r * gain, g: g * gain, b: b * gain, s: satGain(zone.sat) };
+/*
+ * Colour keys, computed in float32 like the game (Math.fround after every
+ * operation) so the uploaded uniforms match the research reference model.
+ */
+const f32 = Math.fround;
+
+/** Plain HSV wheel in float32. Hue 0..1; only the sectors next to 0..6 wrap, anything else is black. */
+function hsvKey(h: number, s: number): [number, number, number] {
+  h = f32(h);
+  s = f32(s);
+  if (s === 0) return [1, 1, 1];
+  const h6 = f32(h * 6);
+  const sector = Math.floor(h6);
+  if (sector < -1 || sector > 6) return [0, 0, 0];
+  const frac = f32(h6 - sector);
+  // 1 - s*x is rounded once (fused multiply-subtract).
+  const p = f32(1 - s);
+  const q = f32(1 - s * frac);
+  const t = f32(1 - s * f32(1 - frac));
+  const rows: [number, number, number][] = [
+    [1, t, p],
+    [q, 1, p],
+    [p, 1, t],
+    [p, q, 1],
+    [t, p, 1],
+    [1, p, q],
+  ];
+  return rows[((sector % 6) + 6) % 6];
 }
 
-function foldSimple(zone: Key4, simple: Key4): Key4 {
-  // Saturation adds around the neutral 1, and is capped at 2.
+/** Rec.601 coefficients as float32. */
+const L601_R = f32(0.299),
+  L601_G = f32(0.587),
+  L601_B = f32(0.114);
+
+/**
+ * Rec.601 luma in the game's float32 operation order: green product first,
+ * then red and blue as fused multiply-adds (one rounding each). A product of
+ * two float32 values is exact in a double, so only the sum is rounded.
+ */
+function luma601f([r, g, b]: [number, number, number]) {
+  return f32(b * L601_B + f32(r * L601_R + f32(g * L601_G)));
+}
+
+/** A zone's tint colour darkened by its own Rec.601 luma (divide by the rounded reciprocal). */
+function bandTint(c: [number, number, number]): [number, number, number] {
+  const inv = f32(1 / luma601f(c));
+  return [f32(c[0] / inv), f32(c[1] / inv), f32(c[2] / inv)];
+}
+
+/** Master temperature -> the colour temperature the white balance asks for. */
+function wbTemperature(t: number) {
+  const k0 = 6500,
+    kmax = 15000;
+  t = f32(t);
+  if (t < k0) return f32(f32(f32(f32(k0 - t) / k0) * f32(kmax - k0)) + k0);
+  return f32(f32(f32(f32(k0 - t) / f32(kmax - k0)) * k0) + k0);
+}
+
+/** Correlated colour temperature (K) to RGB, float32 rational fit, clamped to 0..1. */
+function cctToRgb(kelvin: number): [number, number, number] {
+  let K = f32(kelvin);
+  if (K > 40000) K = 40000;
+  const t = K < 1000 ? 1 : f32(K / 1000);
+  const t2 = f32(t * t);
+  let r: number, g: number, b: number;
+  if (t < f32(6.57)) {
+    r = 1;
+    g = f32(
+      f32(f32(f32(-399.809) + f32(f32(414.271) * t)) + f32(f32(111.543) * t2)) /
+        f32(f32(f32(2779.24) + f32(f32(164.143) * t)) + f32(f32(84.7356) * t2)),
+    );
+    b = f32(
+      f32(f32(f32(348.963) - f32(f32(523.53) * t)) + f32(f32(183.62) * t2)) /
+        f32(f32(f32(2848.82) - f32(f32(214.52) * t)) + f32(f32(78.8614) * t2)),
+    );
+  } else {
+    r = f32(
+      f32(
+        f32(f32(1.35651) + f32(f32(0.216422) * t)) + f32(f32(0.000633715) * t2),
+      ) / f32(f32(-3.24223) + f32(f32(0.918711) * t)),
+    );
+    g = f32(
+      f32(f32(f32(1370.38) + f32(f32(734.616) * t)) + f32(f32(0.689955) * t2)) /
+        f32(f32(-4625.69) + f32(f32(1699.87) * t)),
+    );
+    b = 1;
+  }
+  return [r, g, b].map((c) => (c !== c || c < 0 ? 0 : c > 1 ? 1 : c)) as [
+    number,
+    number,
+    number,
+  ];
+}
+
+/** The game's master temperature. Every shipped look uses 6500 K. */
+export const MASTER_TEMPERATURE = 6500;
+
+/** White-balance multiplier folded into every zone key: rgb / Rec.601(rgb). */
+export function whiteBalance(
+  temperature = MASTER_TEMPERATURE,
+): [number, number, number] {
+  const rgb = cctToRgb(wbTemperature(temperature));
+  const L = luma601f(rgb);
+  return [f32(rgb[0] / L), f32(rgb[1] / L), f32(rgb[2] / L)];
+}
+const WB = whiteBalance();
+
+/** Clamp that lets NaN through, as the game's compare-and-select does. */
+const constrain = (v: number, lo: number, hi: number) => {
+  v = f32(v);
+  if (v > hi) v = hi;
+  if (lo > v) v = lo;
+  return v;
+};
+
+/** Raw code integers of a zone group, recovered from panel units. */
+function zoneRaw(zone: Zone) {
   return {
-    r: zone.r * simple.r,
-    g: zone.g * simple.g,
-    b: zone.b * simple.b,
-    s: clamp(zone.s + simple.s - 1, 0, 2),
+    hue: Math.round((zone.hue / 360) * 1000),
+    tint: Math.round(zone.tint * 10),
+    bri: Math.round((zone.bri - 50) * 20),
+    sat: Math.round(zone.sat * 20),
   };
+}
+
+type RawKey = { c: [number, number, number]; bri: number; sat: number };
+
+/** One group -> (colour, brightness, saturation). Bands are darkened and clamped; Simple is neither. */
+function makeKey(zone: Zone, band: boolean): RawKey {
+  const raw = zoneRaw(zone);
+  const u = (v: number) => f32(f32(v) / 1000);
+  let c = hsvKey(u(raw.hue), u(raw.tint));
+  let bri = u(raw.bri),
+    sat = u(raw.sat);
+  if (band) {
+    c = bandTint(c);
+    bri = constrain(bri, -1, 1);
+    sat = constrain(sat, 0, 2);
+  } else {
+    // Simple saturation has no floor in game, but far below -2 (raw -2000)
+    // the factor overflows half floats and the f16 preview turns NaN. The
+    // picture is already fully inverted there, so the preview floors it.
+    sat = Math.max(sat, -2);
+  }
+  return { c, bri, sat };
+}
+
+/**
+ * Fold Simple and white balance into a band. Saturation adds around 1 with no clamp afterwards (-1..3).
+ * Float32 operation order: ((1 + bri) · colour) · ((wb · simple colour) · (1 + simple bri)).
+ * Float32 multiplication is not associative, so this order decides the last bit of each key.
+ */
+function foldSimple(zone: RawKey, simple: RawKey): Key4 {
+  const gain = f32(1 + zone.bri);
+  const simpleGain = f32(simple.bri + 1);
+  const ch = (i: number) =>
+    f32(f32(gain * zone.c[i]) * f32(f32(WB[i] * simple.c[i]) * simpleGain));
+  return {
+    r: ch(0),
+    g: ch(1),
+    b: ch(2),
+    s: f32(zone.sat + f32(simple.sat - 1)),
+  };
+}
+
+/**
+ * Range fields -> (dark max, mid min, mid max, bright min). Each is clamped to
+ * 0..5, then walked left to right: a value not strictly above the (repaired)
+ * one before it becomes that value + 0.01. Nothing is clamped after the repair.
+ */
+export function rangeEdges(r0: number, r1: number, r2: number, r3: number) {
+  const step = f32(0.01);
+  const e = [r0, r1, r2, r3].map((v) => constrain(f32(f32(v) / 1000), 0, 5));
+  for (let i = 1; i < 4; i++)
+    if (!(e[i - 1] < e[i])) e[i] = f32(e[i - 1] + step);
+  return e as [number, number, number, number];
 }
 
 function keyNearlyNeutral(k: Key4) {
   return k.r === 1 && k.g === 1 && k.b === 1 && k.s === 1;
 }
 
+const sub = (a: Key4, b: Key4): Key4 => ({
+  r: f32(a.r - b.r),
+  g: f32(a.g - b.g),
+  b: f32(a.b - b.b),
+  s: f32(a.s - b.s),
+});
+
 /** Packed zone keys and luma ramps the per-pixel pass interpolates. */
 export function packedKeys(s: Settings) {
-  const simple = makeKey(s.zones.global, false);
-  const shadows = foldSimple(makeKey(s.zones.shadows, true), simple);
-  const midtones = foldSimple(makeKey(s.zones.midtones, true), simple);
-  const highlights = foldSimple(makeKey(s.zones.highlights, true), simple);
-  const s0 = s.shadowPos / 1000;
-  const s1 = Math.max(s.shadowEdge / 1000, s0 + 1e-6);
-  const h0 = s.highlightPos / 1000;
-  const h1 = Math.max(s.highlightEdge / 1000, h0 + 1e-6);
+  const simpleRaw = makeKey(s.zones.global, false);
+  const shadows = foldSimple(makeKey(s.zones.shadows, true), simpleRaw);
+  const midtones = foldSimple(makeKey(s.zones.midtones, true), simpleRaw);
+  const highlights = foldSimple(makeKey(s.zones.highlights, true), simpleRaw);
+  const simple: Key4 = {
+    r: f32(simpleRaw.c[0] * f32(1 + simpleRaw.bri)),
+    g: f32(simpleRaw.c[1] * f32(1 + simpleRaw.bri)),
+    b: f32(simpleRaw.c[2] * f32(1 + simpleRaw.bri)),
+    s: simpleRaw.sat,
+  };
+  const [d, m0, m1, b0] = rangeEdges(
+    s.shadowPos,
+    s.shadowEdge,
+    s.highlightPos,
+    s.highlightEdge,
+  );
+  const a = f32(m0 - d),
+    b = f32(b0 - m1);
   return {
     key0: shadows,
-    key1Delta: {
-      r: midtones.r - shadows.r,
-      g: midtones.g - shadows.g,
-      b: midtones.b - shadows.b,
-      s: midtones.s - shadows.s,
-    },
-    key2Delta: {
-      r: highlights.r - midtones.r,
-      g: highlights.g - midtones.g,
-      b: highlights.b - midtones.b,
-      s: highlights.s - midtones.s,
-    },
-    ramp: [1 / (s1 - s0), -s0 / (s1 - s0), 1 / (h1 - h0), -h0 / (h1 - h0)] as [
+    key1Delta: sub(midtones, shadows),
+    key2Delta: sub(highlights, midtones),
+    ramp: [f32(1 / a), f32(-d / a), f32(1 / b), f32(-m1 / b)] as [
       number,
       number,
       number,
@@ -504,7 +866,48 @@ export function packedKeys(s: Settings) {
   };
 }
 
-export function gradePlan(s: Settings): GradePlan {
+/**
+ * What the preview's source pixels already contain. Screenshots were rendered
+ * by the game with the default (neutral) code, whose keys already carry the
+ * 6500 K white balance. "neutral": preview applies the grade relative to that
+ * code (key rgb / neutral key rgb), so the default code is exact identity.
+ * "none": apply the absolute keys, as if the source had no grade at all.
+ */
+export const SOURCE_BASELINE: "neutral" | "none" = "neutral";
+
+let neutralKeysCache: ReturnType<typeof packedKeys> | null = null;
+
+/**
+ * Keys the preview applies. Absolute keys (`packedKeys`, the parity reference)
+ * divided per zone and channel by the neutral code's keys when
+ * SOURCE_BASELINE is "neutral". Saturation and ramps stay absolute.
+ */
+export function previewKeys(s: Settings) {
+  const abs = packedKeys(s);
+  if (SOURCE_BASELINE === "none") return abs;
+  const n = (neutralKeysCache ??= packedKeys(defaultSettings()));
+  const rel = (a: Key4, b: Key4): Key4 => ({
+    r: f32(a.r / b.r),
+    g: f32(a.g / b.g),
+    b: f32(a.b / b.b),
+    s: a.s,
+  });
+  const shadows = rel(abs.shadows, n.shadows);
+  const midtones = rel(abs.midtones, n.midtones);
+  const highlights = rel(abs.highlights, n.highlights);
+  return {
+    ...abs,
+    key0: shadows,
+    key1Delta: sub(midtones, shadows),
+    key2Delta: sub(highlights, midtones),
+    shadows,
+    midtones,
+    highlights,
+  };
+}
+
+export function gradePlan(s: Settings, opts?: GradeOptions): GradePlan {
+  const { exposure, precision } = gradeOptions(opts);
   const b = thresholds(s);
   const zs = zoneList(s);
   const tint = new Float64Array(12);
@@ -530,7 +933,8 @@ export function gradePlan(s: Settings): GradePlan {
     bri[z] = briGain(zone.bri, z === 0 ? SHADOW_BRI_TOP : BRI_TOP);
     live[z] = amount[z] > 0 || sat[z] !== 1 || bri[z] !== 1 ? 1 : 0;
   }
-  const packed = packedKeys(s);
+  // Relative to the neutral code (SOURCE_BASELINE); GPU reads the same plan.
+  const packed = previewKeys(s);
   const toVec = (k: Key4) => new Float64Array([k.r, k.g, k.b, k.s]);
   const gameNeutral =
     keyNearlyNeutral(packed.shadows) &&
@@ -551,12 +955,14 @@ export function gradePlan(s: Settings): GradePlan {
     neutral: USE_GAME_KEY_MODEL
       ? gameNeutral
       : !live[0] && !live[1] && !live[2] && !live[3],
+    exposure,
+    precision,
   };
 }
 
 /** Approximate preview of the filter. Operates in place on RGBA pixel data. */
-export function applyGrade(data: Uint8ClampedArray, s: Settings) {
-  paintGrade(data, gradePlan(s));
+export function applyGrade(data: Uint8ClampedArray, s: Settings, opts?: GradeOptions) {
+  paintGrade(data, gradePlan(s, opts));
 }
 
 /**
@@ -610,34 +1016,90 @@ export function paintGrade(data: Uint8ClampedArray, plan: GradePlan) {
   }
 }
 
-/** Game path: interpolate one key from Rec.709 luma, sat then colour, then tone-map. */
+/** The game-path grade block's inputs: band keys and ramps as uploaded, in (r, g, b, sat) / (x, y, z, w) order. */
+export type GradeBlock = {
+  key0: ArrayLike<number>;
+  key1Delta: ArrayLike<number>;
+  key2Delta: ArrayLike<number>;
+  ramp: ArrayLike<number>;
+  exposure: number;
+  precision: GradePrecision;
+};
+
+/**
+ * Per-pixel grade on scene light (already divided by E), to a display value
+ * 0..1 per channel in `out`. Every intermediate is rounded with the chosen
+ * precision, one operation at a time (no fused multiply-add), uniforms
+ * included:
+ *
+ *   L  = dot(x, LUMA709)
+ *   w1 = sat(L·ramp.x + ramp.y), w2 = sat(L·ramp.z + ramp.w)
+ *   k  = key0 + key1Delta·w1 + key2Delta·w2
+ *   g  = (x·k.w − (L·k.w − L)) · k.rgb · max(E, 0)
+ *   y  = max(ACES(min(g, white)), floor)
+ *   out = exp2(log2(y) · INV_DISPLAY_GAMMA)
+ */
+export function makeGradeBlock(block: GradeBlock) {
+  const R = block.precision === "f16" ? f16round : Math.fround;
+  const k0 = Array.from(block.key0, R);
+  const d1 = Array.from(block.key1Delta, R);
+  const d2 = Array.from(block.key2Delta, R);
+  const rp = Array.from(block.ramp, R);
+  const c0 = R(LUMA709[0]),
+    c1 = R(LUMA709[1]),
+    c2 = R(LUMA709[2]);
+  const ev = Math.max(R(block.exposure), 0);
+  const top = R(R(ACES_WHITE_POINT) + R(ACES_WHITE_EPS));
+  const a = R(ACES_A),
+    b = R(ACES_B),
+    c = R(ACES_C),
+    d = R(ACES_D),
+    e = R(ACES_E),
+    floor = R(ACES_FLOOR),
+    inv = R(INV_DISPLAY_GAMMA);
+  const tone = (v: number) => {
+    v = R(ev * v);
+    const x = v < top ? v : top;
+    const n = R(x * R(R(a * x) + b));
+    const den = R(R(x * R(R(c * x) + d)) + e);
+    let y = R(n / den);
+    if (!(y > floor)) y = floor;
+    return R(2 ** R(R(Math.log2(y)) * inv));
+  };
+  return (r: number, g: number, bl: number, out: number[] | Float64Array) => {
+    r = R(r);
+    g = R(g);
+    bl = R(bl);
+    const L = R(R(R(R(r * c0) + R(g * c1))) + R(bl * c2));
+    const w1 = Math.min(1, Math.max(0, R(R(L * rp[0]) + rp[1])));
+    const w2 = Math.min(1, Math.max(0, R(R(L * rp[2]) + rp[3])));
+    const kr = R(R(d2[0] * w2) + R(R(d1[0] * w1) + k0[0]));
+    const kg = R(R(d2[1] * w2) + R(R(d1[1] * w1) + k0[1]));
+    const kb = R(R(d2[2] * w2) + R(R(d1[2] * w1) + k0[2]));
+    const ks = R(R(d2[3] * w2) + R(R(d1[3] * w1) + k0[3]));
+    const Ls = R(R(L * ks) - L);
+    out[0] = tone(R(kr * R(R(r * ks) - Ls)));
+    out[1] = tone(R(kg * R(R(g * ks) - Ls)));
+    out[2] = tone(R(kb * R(R(bl * ks) - Ls)));
+  };
+}
+
+/** Game path: decode, divide by E, interpolate one key from Rec.709 luma, sat then colour, times E, tone-map. */
 function paintGameGrade(data: Uint8ClampedArray, plan: GradePlan) {
-  const { key0, key1Delta, key2Delta, ramp } = plan;
-  const exp = Math.max(EXPOSURE, 0);
+  const px = makeGradeBlock(plan);
+  const E = plan.exposure;
+  const out = [0, 0, 0];
   for (let i = 0; i < data.length; i += 4) {
-    let r = LIGHT_LUT[data[i]],
-      g = LIGHT_LUT[data[i + 1]],
-      b = LIGHT_LUT[data[i + 2]];
-    const L = luma709(r, g, b);
-    const w1 = clamp(L * ramp[0] + ramp[1], 0, 1);
-    const w2 = clamp(L * ramp[2] + ramp[3], 0, 1);
-    const kr = key0[0] + key1Delta[0] * w1 + key2Delta[0] * w2;
-    const kg = key0[1] + key1Delta[1] * w1 + key2Delta[1] * w2;
-    const kb = key0[2] + key1Delta[2] * w1 + key2Delta[2] * w2;
-    const ks = key0[3] + key1Delta[3] * w1 + key2Delta[3] * w2;
-    // lerp(L, rgb, sat) then multiply by the key's colour (which includes brightness).
-    r = (L + (r - L) * ks) * kr * exp;
-    g = (L + (g - L) * ks) * kg * exp;
-    b = (L + (b - L) * ks) * kb * exp;
-    data[i] = toDisplay(r) * 255;
-    data[i + 1] = toDisplay(g) * 255;
-    data[i + 2] = toDisplay(b) * 255;
+    px(LIGHT_LUT[data[i]] / E, LIGHT_LUT[data[i + 1]] / E, LIGHT_LUT[data[i + 2]] / E, out);
+    data[i] = out[0] * 255;
+    data[i + 1] = out[1] * 255;
+    data[i + 2] = out[2] * 255;
   }
 }
 
 /** The per-zone inputs applyGrade uses, flattened for the GPU version of the same maths. */
-export function gradeUniforms(s: Settings) {
-  const p = gradePlan(s);
+export function gradeUniforms(s: Settings, opts?: GradeOptions) {
+  const p = gradePlan(s, opts);
   return {
     bands: [p.s0, p.s1, p.h0, p.h1],
     tint: Array.from(p.tint),
@@ -650,13 +1112,16 @@ export function gradeUniforms(s: Settings) {
     key2Delta: Array.from(p.key2Delta),
     ramp: Array.from(p.ramp),
     luma709: [...LUMA709] as [number, number, number],
-    exposure: EXPOSURE,
+    exposure: p.exposure,
     pixelTransfer: PIXEL_TRANSFER === "reinhard-hdr" ? 1 : 0,
     displayGamma: DISPLAY_GAMMA,
+    invDisplayGamma: INV_DISPLAY_GAMMA,
     reinhardWhite: REINHARD_WHITE,
     aces: [ACES_A, ACES_B, ACES_C, ACES_D] as [number, number, number, number],
     acesE: ACES_E,
     acesFloor: ACES_FLOOR,
+    acesWhite: ACES_WHITE,
+    neutral: p.neutral ? 1 : 0,
   };
 }
 
@@ -1090,7 +1555,8 @@ export const LOOKS: Look[] = [
     // 4 Sep 2026), which shows the in-game screen: Simple Red 0 / Tint 23 /
     // Saturation 77 / Brightness 70, Shadows Lime 0 / 17 / 59 / 78, and both
     // Range handles at the right end. As posted, the highlights handle reads
-    // 1084, which the game refuses (it imports the default instead); its
+    // 1084. The game accepts that on import (a later owner recording shows
+    // "Successfully applied."), but Customize Color snaps it to the bar end; its
     // falloff is 1094 and the game writes handle + 100, so the handle was 994
     // and 1084 is a typo. The site owner's in-game remake of the zone values
     // reads identically. Warzone ran on Black Ops 7 then (Season 05;
@@ -1196,6 +1662,18 @@ export const LOOKS: Look[] = [
     mode: "Advanced",
     code: "0_1_30_300_1000_1500_0_0_0_1000_612_50_1000_1300_12_9_592_1298_125_9_0_598",
     image: "/looks/kith.webp",
+    inGame: true,
+  },
+  {
+    // FlowyOps, "MWIII inspired Rust map color tone" (youtu.be/DG9oc6rvroI).
+    // His own code, pinned under the video; his before/after shows warmer,
+    // softer light. The card is the "after" half of the video thumbnail.
+    name: "Rust (FlowyOps)",
+    game: "MWIII",
+    note: "FlowyOps' MWIII-style Rust tone: warm, soft desert light",
+    mode: "Advanced",
+    code: "3_1_45_145_308_408_128_87_579_1000_500_172_353_1159_0_0_0_1000_0_0_0_1000",
+    image: "/looks/rust-flowyops.webp",
     inGame: true,
   },
   {

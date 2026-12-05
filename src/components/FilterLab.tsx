@@ -15,7 +15,6 @@ import {
   type Zone,
   type ZoneKey,
   SWATCH_NAMES,
-  hueFrom,
   hueParts,
   LOOKS,
 } from "@/lib/codm";
@@ -25,9 +24,12 @@ import { hashFor, readHash, shareUrl } from "@/lib/shareUrl";
 import { lookName, nameFor, remove as removeCode, save as saveCode } from "@/lib/myCodes";
 import MyCodesPanel, { useMyCodes } from "@/components/MyCodesPanel";
 import TonalScope from "@/components/TonalScope";
+import { rangeEdgeRaw, swatchCss, zoneBri, zoneHue, zonePositions, zoneSat, zoneTint } from "@/lib/panel";
 import { createGradeGpu, type GradeGpu } from "@/lib/gpuGrade";
 import { ScreenTestBar, ScreenTestProvider, useScreenTest } from "@/components/ScreenTest";
 import { DEFAULT_SAMPLE, loadSample, SAMPLES, type SampleId } from "@/lib/samples";
+import { EXPOSURE_MAX, EXPOSURE_MIN, priorEstimate, type ExposureEstimate } from "@/lib/exposureEstimate";
+import { estimateFileExposure } from "@/lib/screenPreview";
 
 type Mode = "build" | "convert";
 type Panel = ZoneKey;
@@ -100,6 +102,14 @@ function pixels(c: HTMLCanvasElement, maxW = 320) {
   return ctx.getImageData(0, 0, t.width, t.height).data;
 }
 
+/** The built-in scenes are compressed stills, so they get the typical exposure. */
+const SAMPLE_EXPOSURE = priorEstimate();
+
+function autoNote(e: ExposureEstimate, from: "upload" | "shot" | "sample") {
+  if (from === "sample") return "typical; sample scene is compressed";
+  return e.confidence === "lattice" ? "from screenshot" : "typical; screenshot is compressed";
+}
+
 function sampleCanvas() {
   const c = document.createElement("canvas");
   c.width = 960;
@@ -110,6 +120,7 @@ function sampleCanvas() {
 
 // Small UI pieces
 
+/** One Customize Color slider: label left, readout right, bar below (as in game). The handle is continuous; the readout rounds to nearest. */
 function Slider({
   label,
   value,
@@ -126,36 +137,33 @@ function Slider({
   onChange: (v: number) => void;
 }) {
   return (
-    <label className="grid grid-cols-[6.5rem_1fr_3.75rem] items-center gap-3">
-      <span className="font-display text-sm font-bold uppercase tracking-wider text-mute">
-        {label}
+    <label className="flex flex-col gap-1">
+      <span className="flex items-baseline justify-between font-display text-sm font-bold uppercase tracking-wider">
+        <span className="text-text">{label}</span>
+        <output className="font-mono tabular-nums text-text" aria-label={`${label} value`}>
+          {Math.round(value)}
+        </output>
       </span>
       <input
         type="range"
         className="slider"
         min={min}
         max={max}
-        step={1}
-        value={r(value)}
+        step="any"
+        value={value}
+        aria-valuetext={String(Math.round(value))}
         style={{ ["--track" as string]: track }}
-        onChange={(e) => onChange(Number(e.target.value))}
-      />
-      <input
-        type="number"
-        aria-label={`${label} value`}
-        min={min}
-        max={max}
-        value={r(value)}
         onChange={(e) => {
           const v = Number(e.target.value);
-          if (Number.isFinite(v)) onChange(Math.min(max, Math.max(min, v)));
+          // Writing back the current position would move the saved raw value.
+          if (v !== value) onChange(v);
         }}
-        className="h-9 w-full border border-line bg-black/40 px-1.5 text-right font-mono text-sm tabular-nums pointer-coarse:h-11"
       />
     </label>
   );
 }
 
+/** The Advanced Range bar: one track, two handles (Shadows end, Highlights start), 0–1000, no readout. */
 function DropZone({
   title,
   hint,
@@ -225,16 +233,22 @@ function Preview({
   settings,
   pin,
   source,
+  sourceExposure,
   onUpload,
   onClear,
   view,
+  below,
 }: {
   settings: Settings;
   pin: Pin | null;
   source: HTMLCanvasElement | null;
+  /** Auto-exposure read from the uploaded file; null while it is still being read. */
+  sourceExposure: ExposureEstimate | null;
   onUpload: (f: File) => void;
   onClear: () => void;
   view: React.RefObject<HTMLCanvasElement | null>;
+  /** Pinned under the image with it, below xl. */
+  below?: React.ReactNode;
 }) {
   const { shot, clear: clearShot } = useScreenTest();
   const [sample, setSample] = useState(() => (typeof document === "undefined" ? null : sampleCanvas()));
@@ -252,6 +266,17 @@ function Preview({
     };
   }, [scene]);
   const [split, setSplit] = useState(0);
+  // The game's exposure is automatic (map and scene light), not a player setting. The grade
+  // runs on light before exposure, so the preview reads it from the shown screenshot.
+  const auto: ExposureEstimate =
+    (source ? sourceExposure : shot ? shot.exposure : null) ?? SAMPLE_EXPOSURE;
+  const autoFrom = source ? "upload" : shot ? "shot" : "sample";
+  // A manual brightness applies to the frame it was set on; a new frame goes back to auto.
+  const frameKey = source ? source : shot ? shot.id : scene;
+  const [manual, setManual] = useState<{ frame: unknown; value: number } | null>(null);
+  const override = manual && manual.frame === frameKey ? manual.value : null;
+  const exposure = override ?? auto.E;
+  const grade = useMemo(() => ({ exposure }), [exposure]);
   // A new pin opens the wipe halfway so both grades are in view at once.
   const [pinSeen, setPinSeen] = useState<string | null>(null);
   if ((pin?.code ?? null) !== pinSeen) {
@@ -282,9 +307,9 @@ function Preview({
   }, [gpuOk, src]);
   useEffect(() => {
     if (!gpuOk || !src) return;
-    const id = requestAnimationFrame(() => gpu.current?.render(settings, split, pinned));
+    const id = requestAnimationFrame(() => gpu.current?.render(settings, split, pinned, grade));
     return () => cancelAnimationFrame(id);
-  }, [gpuOk, src, settings, split, pinned]);
+  }, [gpuOk, src, settings, split, pinned, grade]);
 
   // CPU fallback. Original pixels, read once per image.
   const orig = useMemo(
@@ -296,15 +321,15 @@ function Preview({
   const graded = useMemo(() => {
     if (!orig) return null;
     const data = new Uint8ClampedArray(orig.data);
-    applyGrade(data, settings);
+    applyGrade(data, settings, grade);
     return data;
-  }, [orig, settings]);
+  }, [orig, settings, grade]);
   const left = useMemo(() => {
     if (!orig || !pinned) return null;
     const data = new Uint8ClampedArray(orig.data);
-    applyGrade(data, pinned);
+    applyGrade(data, pinned, grade);
     return data;
-  }, [orig, pinned]);
+  }, [orig, pinned, grade]);
 
   // Build each frame from the two buffers so moving the compare slider never
   // leaves anything from the previous frame behind.
@@ -423,6 +448,53 @@ function Preview({
           </button>
         ) : null}
       </div>
+      <details className="group text-sm">
+        <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-3 [&::-webkit-details-marker]:hidden">
+          <span className="font-mono tabular-nums text-mute">
+            {override === null
+              ? `Auto-exposure: ${auto.E.toFixed(2)} (${autoNote(auto, autoFrom)})`
+              : `Screenshot brightness: ${override.toFixed(2)} (adjusted; auto ${auto.E.toFixed(2)})`}
+          </span>
+          <span className="font-display text-sm font-bold uppercase tracking-wider text-mute group-open:text-text hover:text-text">
+            Adjust
+          </span>
+        </summary>
+        <div className="flex flex-col gap-1 pt-1">
+          <label className="flex flex-wrap items-center gap-x-3">
+            <span className="font-display text-sm font-bold uppercase tracking-wider text-mute">
+              Screenshot brightness (preview only — not a game setting)
+            </span>
+            <span className="flex min-w-48 flex-1 items-center gap-3">
+              <input
+                type="range"
+                className="slider"
+                min={EXPOSURE_MIN}
+                max={EXPOSURE_MAX}
+                step={0.01}
+                value={exposure}
+                onChange={(e) => setManual({ frame: frameKey, value: Number(e.target.value) })}
+                onDoubleClick={() => setManual(null)}
+                aria-valuetext={exposure.toFixed(2)}
+              />
+              <span className="w-12 shrink-0 text-right font-mono tabular-nums text-mute">{exposure.toFixed(2)}</span>
+            </span>
+          </label>
+          <p className="text-mute">
+            The game sets exposure automatically from the map&apos;s light; this only changes how the preview reads your screenshot.
+            {override !== null && (
+              <>
+                {" "}
+                <button
+                  onClick={() => setManual(null)}
+                  className="min-h-11 font-display font-bold uppercase tracking-wider text-mute underline hover:text-text"
+                >
+                  Back to auto
+                </button>
+              </>
+            )}
+          </p>
+        </div>
+      </details>
       {!source && !shot && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <div role="radiogroup" aria-label="Sample scene" className="flex flex-wrap gap-1">
@@ -444,6 +516,7 @@ function Preview({
           <p className="text-xs text-mute">CODM screenshots on the default filter, captured for this site.</p>
         </div>
       )}
+      {below}
     </div>
   );
 }
@@ -517,6 +590,7 @@ function Editor() {
   const panel: Panel = !advanced ? "global" : tab === "global" ? "shadows" : tab;
   const [settings, setSettings] = useState<Settings>(defaultSettings);
   const [source, setSource] = useState<HTMLCanvasElement | null>(null);
+  const [sourceExposure, setSourceExposure] = useState<ExposureEstimate | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pin, setPin] = useState<Pin | null>(null);
 
@@ -635,7 +709,9 @@ function Editor() {
 
   const upload = async (f: File) => {
     try {
-      setSource(await fileToCanvas(f, 1280));
+      const [c, e] = await Promise.all([fileToCanvas(f, 1280), estimateFileExposure(f)]);
+      setSource(c);
+      setSourceExposure(e);
       setError(null);
     } catch (e) {
       setError((e as Error).message);
@@ -786,7 +862,7 @@ function Editor() {
                   </button>
                 ))}
               </div>
-              <ul className="flex flex-col gap-1" aria-label="Adjustment groups" hidden={!advanced}>
+              <ul className="flex flex-col gap-1 max-xl:!hidden" aria-label="Adjustment groups" hidden={!advanced}>
                 {ADVANCED_PANELS.map((p) => {
                   const active = p === panel;
                   const z = settings.zones[p];
@@ -833,9 +909,47 @@ function Editor() {
                   settings={settings}
                   pin={pin}
                   source={source}
+                  sourceExposure={sourceExposure}
                   onUpload={upload}
                   onClear={() => setSource(null)}
                   view={view}
+                  below={
+                    // Below xl the zone switch rides with the pinned preview; on phones the
+                    // Simple/Advanced switch does too, so neither needs a scroll back up.
+                    <div className="flex flex-col gap-1 xl:hidden">
+                      <div className="grid grid-cols-2 gap-1 sm:hidden" role="radiogroup" aria-label="Panel mode">
+                        {([false, true] as const).map((a) => (
+                          <button
+                            key={String(a)}
+                            role="radio"
+                            aria-checked={advanced === a}
+                            onClick={() => setAdvanced(a)}
+                            className={`min-h-11 px-1 font-display text-xs font-bold uppercase tracking-wide ${
+                              advanced === a ? "row-active text-text" : "bg-panel-2 text-mute hover:text-text"
+                            }`}
+                          >
+                            {a ? "Advanced" : "Simple"}
+                          </button>
+                        ))}
+                      </div>
+                    {advanced && (
+                      <div className="grid grid-cols-3 gap-1" role="group" aria-label="Adjustment groups">
+                        {ADVANCED_PANELS.map((p) => (
+                          <button
+                            key={p}
+                            onClick={() => setPanel(p)}
+                            aria-pressed={p === panel}
+                            className={`min-h-11 px-1 font-display text-xs font-bold uppercase tracking-wide ${
+                              p === panel ? "row-active text-text" : "bg-panel-2 text-mute hover:text-text"
+                            }`}
+                          >
+                            {PANEL_INFO[p].label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    </div>
+                  }
                 />
                 <PinBar
                   code={code}
@@ -856,10 +970,10 @@ function Editor() {
                       onRange={(r) =>
                         setSettings((s) => ({
                           ...s,
-                          ...(r.shadowPos !== undefined && { shadowPos: r.shadowPos, shadowEdge: r.shadowPos + 100 }),
+                          ...(r.shadowPos !== undefined && { shadowPos: r.shadowPos, shadowEdge: rangeEdgeRaw(r.shadowPos) }),
                           ...(r.highlightPos !== undefined && {
                             highlightPos: r.highlightPos,
-                            highlightEdge: r.highlightPos + 100,
+                            highlightEdge: rangeEdgeRaw(r.highlightPos),
                           }),
                         }))
                       }
@@ -909,7 +1023,7 @@ function Editor() {
                     {                      (() => {
                         const k = panel;
                         const z = settings.zones[k];
-                        const hp = hueParts(z.hue, hueHint[k]);
+                        const lb = zonePositions(z, hueHint[k]);
                         return (
                           <div className="flex flex-col gap-3">
                             {k === "global" && (
@@ -936,18 +1050,18 @@ function Editor() {
                                   key={name}
                                   title={name}
                                   aria-label={name}
-                                  aria-pressed={hp.swatch === i}
+                                  aria-pressed={lb.swatch === i}
                                   onClick={() => {
                                     setHueHint((h) => ({ ...h, [k]: i }));
-                                    setZone(k, { hue: hueFrom(i, hp.pos) });
+                                    setZone(k, { hue: zoneHue(i, lb.hue) });
                                   }}
-                                  className={`relative h-11 border-2 transition-transform hover:scale-105 ${
-                                    hp.swatch === i ? "border-white" : "border-black/50"
+                                  className={`relative aspect-[1.6] border-2 ${
+                                    lb.swatch === i ? "border-white" : "border-black/50"
                                   }`}
-                                  style={{ background: hsl(i * 45, 100, 50) }}
+                                  style={{ background: swatchCss(i) }}
                                 >
-                                  {hp.swatch === i && (
-                                    <span className="absolute right-1 top-1 grid h-4 w-4 place-items-center rounded-full bg-[#2fae4e] text-[10px] font-bold text-white">
+                                  {lb.swatch === i && (
+                                    <span className="absolute right-1 top-1 grid h-5 w-5 place-items-center rounded-full bg-[#2fae4e] text-[11px] font-bold text-white">
                                       ✓
                                     </span>
                                   )}
@@ -956,38 +1070,38 @@ function Editor() {
                             </div>
                             <Slider
                               label="Hue"
-                              value={hp.pos}
+                              value={lb.hue}
                               min={0}
                               max={100}
-                              track={`linear-gradient(90deg,${hsl(hp.swatch * 45, 100, 50)},${hsl(hp.swatch * 45 + 45, 100, 50)})`}
+                              track={`linear-gradient(90deg,${swatchCss(lb.swatch)},${swatchCss((lb.swatch + 1) % 8)})`}
                               onChange={(v) => {
-                                setHueHint((h) => ({ ...h, [k]: hp.swatch }));
-                                setZone(k, { hue: hueFrom(hp.swatch, v) });
+                                setHueHint((h) => ({ ...h, [k]: lb.swatch }));
+                                setZone(k, { hue: zoneHue(lb.swatch, v) });
                               }}
                             />
                             <Slider
                               label="Tint"
-                              value={z.tint}
-                              min={0}
+                              value={lb.tint}
+                              min={1}
                               max={100}
-                              track={`linear-gradient(90deg,#666,${hsl(z.hue)})`}
-                              onChange={(v) => setZone(k, { tint: v })}
+                              track="#3a3f39"
+                              onChange={(v) => setZone(k, { tint: zoneTint(v) })}
                             />
                             <Slider
                               label="Saturation"
-                              value={z.sat}
+                              value={lb.sat}
                               min={0}
                               max={100}
-                              track={`linear-gradient(90deg,#777,${hsl(z.hue, 100, 50)})`}
-                              onChange={(v) => setZone(k, { sat: v })}
+                              track="#3a3f39"
+                              onChange={(v) => setZone(k, { sat: zoneSat(v) })}
                             />
                             <Slider
                               label="Brightness"
-                              value={z.bri}
+                              value={lb.bri}
                               min={0}
                               max={100}
-                              track="linear-gradient(90deg,#000,#fff)"
-                              onChange={(v) => setZone(k, { bri: v })}
+                              track="#3a3f39"
+                              onChange={(v) => setZone(k, { bri: zoneBri(v) })}
                             />
                             <button
                               onClick={() => setZone(k, { hue: 0, tint: 0, sat: 50, bri: 50 })}

@@ -4,7 +4,13 @@ import assert from "node:assert/strict";
 import {
   DEFAULT_CODE,
   analyse,
+  applyGrade,
+  gradeUniforms,
   extractCode,
+  checkCode,
+  packedKeys,
+  parseFields,
+  rangeKeys,
   LOOKS,
   lookSlug,
   PRESETS,
@@ -13,6 +19,10 @@ import {
   encode,
   hueFrom,
   hueParts,
+  hueFromSlider,
+  gradePlan,
+  makeGradeBlock,
+  toLight,
   type Zone,
 } from "./codm.ts";
 
@@ -47,6 +57,108 @@ test("decode tolerates surrounding whitespace", () => {
   assert.ok(decode(`  ${DEFAULT_CODE}\n`));
 });
 
+test("decode follows the game's field grammar", () => {
+  const swap = (i: number, v: string) => {
+    const p = DEFAULT_CODE.split("_");
+    p[i] = v;
+    return p.join("_");
+  };
+  const same = (code: string) => assert.equal(encode(decode(code)!), DEFAULT_CODE, JSON.stringify(code));
+  same(swap(9, "+1000"));
+  same(swap(9, "001000"));
+  same(swap(9, " 1000\t"));
+  same(swap(9, "\u180e1000\u3000"));
+  same(swap(9, "\u00851000"));
+  same(swap(9, "1000\u0000junk"));
+  same(swap(8, "-0"));
+});
+
+test("parseFields keeps the full Int32 range and no range checks", () => {
+  const p = DEFAULT_CODE.split("_");
+  p[9] = "-2147483648";
+  p[10] = "2147483647";
+  const n = parseFields(p.join("_"));
+  assert.ok(n);
+  assert.equal(n[9], -2147483648);
+  assert.equal(n[10], 2147483647);
+});
+
+test("decode imports what the game imports, clamped as the game renders it", () => {
+  // A code the game accepted in game with "Successfully applied." (Range past 1000)
+  const code = "0_1_974_1074_1084_1094_0_232_403_1531_250_169_552_1175_0_0_0_1000_0_0_0_1000";
+  const r = checkCode(code);
+  assert.ok(r.ok);
+  assert.equal(encode(r.settings), code);
+  assert.ok(r.notes.some((t) => t.includes("Customize Color")));
+  const swap = (i: number, v: string) => {
+    const q = DEFAULT_CODE.split("_");
+    q[i] = v;
+    return q.join("_");
+  };
+  const raw = (c: string) => encode(decode(c)!).split("_").map(Number);
+  assert.equal(raw(swap(9, "2001"))[9], 2000);
+  assert.equal(raw(swap(9, "-5"))[9], -5); // Simple saturation has no floor in game
+  assert.equal(raw(swap(13, "-5"))[13], 0);
+  assert.equal(raw(swap(8, "1500"))[8], 1000);
+  assert.equal(raw(swap(8, "-1500"))[8], -1000);
+  assert.equal(raw(swap(4, "9000"))[4], 5000);
+  assert.equal(raw(swap(2, "-1"))[2], 0);
+  assert.equal(raw(swap(1, "7"))[1], 1);
+  // hue wraps on -166..1166 (period 1000)
+  assert.equal(raw(swap(6, "1166"))[6], 166);
+  assert.equal(raw(swap(6, "-166"))[6], 834);
+  // far out of range but tint 0: no visible effect
+  assert.equal(raw(swap(6, "5000"))[6], 0);
+});
+
+test("Range repair pushes out-of-order values 0.01 above the previous one", () => {
+  const f = Math.fround;
+  assert.deepEqual(rangeKeys(30, 300, 1000, 1500), [f(0.03), f(0.3), 1, 1.5]);
+  const [d, m0, m1, b0] = rangeKeys(500, 500, 400, 9000);
+  assert.equal(d, 0.5);
+  assert.ok(Math.abs(m0 - 0.51) < 1e-6);
+  assert.ok(Math.abs(m1 - 0.52) < 1e-6);
+  assert.equal(b0, 5);
+});
+
+test("decode keeps a far out-of-range hue with tint; its zone key is black", () => {
+  const code = DEFAULT_CODE.replace(/^((?:[^_]+_){6})0_0/, "$11167_500");
+  const r = checkCode(code);
+  assert.ok(r.ok);
+  assert.ok(r.notes.some((n) => n.includes("black")));
+  const k = packedKeys(r.settings);
+  assert.deepEqual([k.shadows.r, k.shadows.g, k.shadows.b], [0, 0, 0]);
+});
+
+test("a preset field outside 0-4 is accepted with a note and round-trips", () => {
+  for (const v of ["5", "7", "-1"]) {
+    const code = DEFAULT_CODE.replace(/^0_/, `${v}_`);
+    const r = checkCode(code);
+    assert.ok(r.ok, v);
+    assert.ok(r.notes.some((n) => n.includes("outside 0-4")), v);
+    assert.equal(encode(r.settings), code, v);
+  }
+});
+
+test("negative Simple saturation is kept and inverts colour (in game, -500 drew a teal door)", () => {
+  const code = "0_1_30_300_1000_1500_0_0_0_-500_0_0_0_1000_0_0_0_1000_0_0_0_1000";
+  const r = checkCode(code);
+  assert.ok(r.ok);
+  assert.ok(r.notes.some((n) => n.includes("inverts")));
+  assert.equal(encode(r.settings), code);
+  assert.equal(packedKeys(r.settings).shadows.s, -0.5);
+  assert.equal(gradeUniforms(r.settings).key0[3], -0.5);
+  // The door from that test (110, 78, 70 under the default code) was drawn
+  // as about (74, 90, 94); the model gives (70, 89, 92).
+  const px = new Uint8ClampedArray([110, 78, 70, 255]);
+  applyGrade(px, r.settings);
+  assert.deepEqual([...px.slice(0, 3)], [70, 89, 92]);
+  // A band saturation still floors at 0.
+  const band = checkCode(code.replace("_0_-500_0_0_0_1000_", "_0_1000_0_0_0_-500_"));
+  assert.ok(band.ok);
+  assert.equal(band.settings.zones.shadows.sat, 0);
+});
+
 test("decode rejects malformed codes", () => {
   const swap = (i: number, v: string) => {
     const p = DEFAULT_CODE.split("_");
@@ -59,17 +171,17 @@ test("decode rejects malformed codes", () => {
     hex: swap(0, "0x1"),
     exponent: swap(21, "1e3"),
     decimal: swap(7, "1.5"),
-    "preset out of range": swap(0, "5"),
-    "enabled out of range": swap(1, "2"),
-    "hue out of range": swap(6, "1001"),
-    "negative tint": swap(7, "-1"),
-    "brightness out of range": swap(8, "1001"),
-    "saturation out of range": swap(9, "2001"),
-    "negative shadow handle": swap(2, "-1"),
-    "negative highlight handle": swap(4, "-5"),
-    "highlight handle past the bar (the game refuses it)": swap(4, "1084"),
-    "shadow handle past the bar": swap(2, "1001"),
-    "negative falloff": swap(3, "-1"),
+    "negative tint (game renders it unclamped)": swap(7, "-1"),
+    "tint past 1000": swap(7, "1001"),
+    "past Int32": swap(9, "2147483648"),
+    "below Int32": swap(9, "-2147483649"),
+    "two signs": swap(9, "+-1"),
+    "Arabic-Indic digits": swap(9, "\u0661"),
+    "fullwidth digits": swap(9, "\uff11"),
+    "zero-width no-break space": swap(9, "\ufeff1000"),
+    "space inside a number": swap(9, "10 00"),
+    "trailing underscore": DEFAULT_CODE + "_",
+    "empty field": swap(9, ""),
     empty: "",
   };
   for (const [why, code] of Object.entries(bad)) assert.equal(decode(code), null, why);
@@ -230,5 +342,82 @@ test("every Cranked code is a valid code that differs from its look", () => {
     assert.ok(s, `${l.name} (Cranked) decodes`);
     assert.equal(encode(s), l.cranked, `${l.name} (Cranked) round-trips`);
     assert.notEqual(l.cranked, l.code, `${l.name} (Cranked) is its own code`);
+  }
+});
+
+// Small seeded PRNG so the property loops below are repeatable.
+function rng(seed: number) {
+  return () => {
+    seed = (seed + 1831565813) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const randInt = (r: () => number) => {
+  const k = r();
+  if (k < 0.3) return Math.floor(r() * 61) - 30;
+  if (k < 0.6) return Math.floor(r() * 2001);
+  return Math.floor(r() * 4294967296) - 2147483648;
+};
+const randCode = (r: () => number) => Array.from({ length: 22 }, () => randInt(r)).join("_");
+
+test("extractCode: a hyphen glued to a word is not a minus sign", () => {
+  const rest = "300_1000_1500_" + Array(16).fill(0).join("_");
+  assert.equal(extractCode(`Name-1_1_30_${rest}`), `1_1_30_${rest}`);
+  assert.equal(extractCode(`x-1_1_30_${rest}`), `1_1_30_${rest}`);
+  const neg = `-1_1_30_${rest}`;
+  assert.equal(extractCode(neg), neg);
+  assert.equal(extractCode(`Hajin: ${neg}`), neg);
+  assert.equal(extractCode(`code=${neg}`), neg);
+  const r = checkCode(extractCode(neg)!);
+  assert.ok(r.ok && r.notes.some((n) => n.includes("Preset field -1")));
+  // Later negative fields still count.
+  assert.equal(extractCode(`Name-1_-1_30_${rest}`), `1_-1_30_${rest}`);
+});
+
+test("extractCode(prefix ending in a letter + code) == code", () => {
+  const r = rng(28);
+  for (let i = 0; i < 5000; i++) {
+    const c = randCode(r);
+    const letter = String.fromCharCode(97 + Math.floor(r() * 26));
+    for (const p of [letter, `${letter}-`, `Name ${letter}: `]) {
+      // A minus glued to a letter reads as a hyphen by design ("Name-1_..."),
+      // so a negative first field only survives behind ": ".
+      if (c.startsWith("-") && !p.endsWith(" ")) continue;
+      assert.equal(extractCode(p + c), c, p + c);
+    }
+  }
+});
+
+test("hue slider: writing back the shown value keeps an off-grid hue", () => {
+  for (let raw = 0; raw <= 1000; raw++) {
+    const deg = (raw / 1000) * 360;
+    const shown = Math.round(hueParts(deg).pos);
+    assert.equal(hueFromSlider(deg, shown), deg, `raw ${raw}`);
+  }
+  // raw 2 reads "Red 2"; moving the slider snaps to the grid as before.
+  const deg = (2 / 1000) * 360;
+  assert.equal(Math.round(hueParts(deg).pos), 2);
+  assert.equal(hueFromSlider(deg, 3), hueFrom(0, 3));
+});
+
+test("no legal code gives a non-finite pixel in f16 or f32", () => {
+  const r = rng(21);
+  const codes = [`0_1_30_300_1000_1500_0_0_0_-2147483648_0_0_0_1000_0_0_0_1000_0_0_0_1000`];
+  for (let i = 0; i < 1500; i++) codes.push(randCode(r));
+  const px = [0, 0.02, 0.2, 0.5, 0.8, 1];
+  for (const c of codes) {
+    const s = decode(c);
+    if (!s) continue;
+    for (const precision of ["f32", "f16"] as const) {
+      const block = makeGradeBlock(gradePlan(s, { precision }));
+      const o = [0, 0, 0];
+      for (const a of px)
+        for (const b of px) {
+          block(toLight(a), toLight(b), toLight(1 - a), o);
+          assert.ok(o.every(Number.isFinite), `${precision} ${c} -> ${o}`);
+        }
+    }
   }
 });
