@@ -9,6 +9,8 @@
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "node --test --disable-warning=MODULE_TYPELESS_PACKAGE_JSON src/lib/*.test.ts",
+    "test:golden": "GOLDEN_STRICT=1 node --test --disable-warning=MODULE_TYPELESS_PACKAGE_JSON src/lib/goldenCoverage.test.ts src/lib/gradeBlock.test.ts",
+    "test:webgl": "REQUIRE_WEBGL=1 GOLDEN_STRICT=1 node --test --disable-warning=MODULE_TYPELESS_PACKAGE_JSON src/lib/gpuShader.test.ts",
     "check": "npm run lint && npm run typecheck && npm test",
     "deploy": "wrangler deploy"
   },
