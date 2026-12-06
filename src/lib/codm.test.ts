@@ -1,6 +1,7 @@
 // Run with `npm test` (Node's built-in runner; Node 22 strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   DEFAULT_CODE,
   analyse,
@@ -17,14 +18,15 @@ import {
   decode,
   defaultSettings,
   encode,
+  hueCommit,
   hueFrom,
   hueParts,
-  hueFromSlider,
   gradePlan,
   makeGradeBlock,
   toLight,
   type Zone,
 } from "./codm.ts";
+import { hueRaw } from "./panel.ts";
 
 test("default settings encode to the default code", () => {
   assert.equal(encode(defaultSettings()), DEFAULT_CODE);
@@ -187,17 +189,31 @@ test("decode rejects malformed codes", () => {
   for (const [why, code] of Object.entries(bad)) assert.equal(decode(code), null, why);
 });
 
-test("hue swatch and slider match the game (raw = swatch*125 + slider*1.25)", () => {
+test("slider hue saves float32 truncation, not the rounded 1.25 grid", () => {
+  // Slider position 2 is the case that split the two formulas: truncation
+  // saves 2, Math.round(swatch*125 + slider*1.25) saves 3.
+  assert.equal(hueRaw(0, 2), 2);
+  assert.equal(Math.round(2 * 1.25), 3);
+  let differ = 0;
   for (let swatch = 0; swatch < 8; swatch++) {
-    for (const pos of [0, 40, 99]) {
+    for (let pos = 0; pos <= 100; pos++) {
+      const raw = hueRaw(swatch, pos);
       const deg = hueFrom(swatch, pos);
-      const raw = Math.round((deg / 360) * 1000);
-      assert.equal(raw, Math.round(swatch * 125 + pos * 1.25));
-      const back = hueParts(deg);
-      assert.equal(back.swatch, swatch);
-      assert.ok(Math.abs(back.pos - pos) < 1e-6);
+      assert.equal(Math.round((deg / 360) * 1000), raw, `swatch ${swatch} pos ${pos}`);
+      if (raw !== Math.round(swatch * 125 + pos * 1.25)) differ++;
+      // The stored integer reads back on the 1.25 split. Truncation puts the
+      // handle on that split, so the shown label stays within one step.
+      const shown = (raw - swatch * 125) / 1.25;
+      assert.ok(Math.abs(Math.round(shown) - pos) <= 1, `swatch ${swatch} pos ${pos} shows ${shown}`);
     }
   }
+  assert.ok(differ > 0, "the rounded grid must not be what hueRaw saves");
+  // The editor's hue handle has to call this. A second writer (hueFrom of the
+  // rounded grid, or zoneHue on every input event) is what reintroduced the drift.
+  const src = readFileSync(new URL("../components/FilterLab.tsx", import.meta.url), "utf8");
+  const slider = src.slice(src.indexOf('label="Hue"'), src.indexOf('label="Tint"'));
+  assert.match(slider, /hueCommit\(/);
+  assert.doesNotMatch(slider, /zoneHue\(|hueFrom\(|hueFromSlider\(/);
 });
 
 test("slider at 100 stays on the chosen swatch", () => {
@@ -390,16 +406,17 @@ test("extractCode(prefix ending in a letter + code) == code", () => {
   }
 });
 
-test("hue slider: writing back the shown value keeps an off-grid hue", () => {
+test("hue slider: an unchanged position keeps an off-grid hue", () => {
   for (let raw = 0; raw <= 1000; raw++) {
     const deg = (raw / 1000) * 360;
-    const shown = Math.round(hueParts(deg).pos);
-    assert.equal(hueFromSlider(deg, shown), deg, `raw ${raw}`);
+    const hp = hueParts(deg);
+    assert.equal(hueCommit(deg, hp.pos, hp.swatch), deg, `raw ${raw}`);
   }
-  // raw 2 reads "Red 2"; moving the slider snaps to the grid as before.
+  // raw 2 reads near "Red 2"; moving the handle to 3 saves the truncated raw.
   const deg = (2 / 1000) * 360;
-  assert.equal(Math.round(hueParts(deg).pos), 2);
-  assert.equal(hueFromSlider(deg, 3), hueFrom(0, 3));
+  const moved = hueCommit(deg, 3, 0);
+  assert.equal(Math.round((moved / 360) * 1000), hueRaw(0, 3));
+  assert.equal(hueRaw(0, 3), 3);
 });
 
 test("no legal code gives a non-finite pixel in f16 or f32", () => {

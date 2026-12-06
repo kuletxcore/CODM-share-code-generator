@@ -34,7 +34,7 @@ Live: https://codm.kuletxcore.workers.dev
 
 Each group is `hue_tint_brightness_saturation` (confirmed in game):
 
-- hue `0–1000` = swatch × 125 + slider × 1.25. The 8 in-game swatches (red, orange, lime, green, cyan, blue, purple, magenta) are 45° apart and the 0–100 Hue slider moves towards the next one.
+- hue `0–1000` reads as eight swatches (red, orange, lime, green, cyan, blue, purple, magenta), 45° apart, and a 0–100 slider: swatch × 125 + slider × 1.25. A slider position is saved as float32 truncation of that angle (`hueRaw`), which is that integer or one below it. Position 2 saves 2, not 3.
 - tint `0–1000` = 0–100 (top confirmed in game).
 - brightness `-1000–1000` = 0–100 (raw 0 = 50, neutral; top confirmed in game).
 - saturation `0–2000` = 0–100 (raw 1000 = 50, neutral; top confirmed in game). A negative Simple saturation is accepted and inverts colours (in-game test with −500); a band's is clamped to 0.

@@ -9,7 +9,7 @@
 //   shadows, midtones, highlights.
 //
 // Stored units -> panel units:
-//   hue        0..1000   -> swatch (0-7) * 125 + slider (0-100) * 1.25
+//   hue        0..1000   -> 8 swatches; a slider position is saved by hueRaw (float32 truncation)
 //   tint       0..1000   -> 0..100
 //   brightness -1000..1000 -> 0..100 (50 = neutral)
 //   saturation 0..2000   -> 0..100 (50 = neutral)
@@ -212,11 +212,31 @@ export function extractCode(text: string): string | null {
 // In-game hue controls
 
 /**
- * In game, hue is one of 8 swatches 45° apart plus a 0–100 slider towards the
- * next swatch (raw = swatch * 125 + slider * 1.25). Confirmed against four
- * in-game screenshots with known codes.
+ * Readout split of a stored hue: eight swatches, 45° apart, and a 0–100
+ * slider. In raw units that is 125 per swatch and 1.25 per slider step.
+ * Confirmed against in-game screenshots with known codes. Saving a slider
+ * position is `hueRaw` (float32 truncation), not Math.round of that grid:
+ * slider position 2 saves 2, and the rounded grid saves 3.
  */
+export const SWATCH_COUNT = 8;
+export const SWATCH_DEG = 360 / SWATCH_COUNT;
+export const HUE_SLIDER_MAX = 100;
+const HUE_RAW_SCALE = 1000 / 360;
+export const HUE_SWATCH_RAW = SWATCH_DEG * HUE_RAW_SCALE;
+export const HUE_STEP_RAW = (SWATCH_DEG / HUE_SLIDER_MAX) * HUE_RAW_SCALE;
+
 export const SWATCH_NAMES = ["Red", "Orange", "Lime", "Green", "Cyan", "Blue", "Purple", "Magenta"];
+
+/**
+ * Raw hue a slider position saves: float32 `(swatch + slider/100) × 45 / 360`,
+ * times 1000, truncated toward zero. The same arithmetic as the game's save.
+ */
+export function hueRaw(swatch: number, slider: number): number {
+  const f = Math.fround;
+  const unit = f(slider / HUE_SLIDER_MAX);
+  const turns = f(f(f(unit + swatch) * SWATCH_DEG) / 360);
+  return Math.trunc(f(f(turns) * 1000));
+}
 
 export function hueParts(deg: number, prefer?: number): { swatch: number; pos: number } {
   // Clamp, don't wrap: raw 1000 (360°) is Magenta at slider 100, not Red at 0.
@@ -225,24 +245,26 @@ export function hueParts(deg: number, prefer?: number): { swatch: number; pos: n
   // Slider 100 and the next swatch's 0 are the same raw value; honour the swatch
   // the user picked so the end of the slider doesn't jump to the next colour.
   if (prefer !== undefined) {
-    const off = (((d - prefer * 45) % 360) + 360) % 360;
-    if (off > 44.99 && off < 45.01) return { swatch: prefer, pos: 100 };
+    const off = (((d - prefer * SWATCH_DEG) % 360) + 360) % 360;
+    if (off > SWATCH_DEG - 0.01 && off < SWATCH_DEG + 0.01) return { swatch: prefer, pos: HUE_SLIDER_MAX };
   }
-  const swatch = Math.min(7, Math.floor(d / 45 + 1e-9));
-  return { swatch, pos: Math.min(100, (d - swatch * 45) / 0.45) };
+  const swatch = Math.min(SWATCH_COUNT - 1, Math.floor(d / SWATCH_DEG + 1e-9));
+  const step = SWATCH_DEG / HUE_SLIDER_MAX;
+  return { swatch, pos: Math.min(HUE_SLIDER_MAX, (d - swatch * SWATCH_DEG) / step) };
 }
 
-export const hueFrom = (swatch: number, pos: number) => swatch * 45 + pos * 0.45;
+/** Degrees for a slider position. The saved integer is `hueRaw`. */
+export const hueFrom = (swatch: number, pos: number) => (hueRaw(swatch, pos) / 1000) * 360;
 
 /**
- * Hue after the slider reports `v`. The slider shows a rounded position, so a
- * hue off the 1.25-raw grid (raw 2 shows "Red 2") would move if the shown
- * value were written back. When `v` is the value already shown, the hue is
- * kept as is; any other value snaps to the grid.
+ * Hue after the handle reports `pos` on `swatch`. An unchanged position keeps
+ * the stored hue, so an off-grid code is not rewritten. Any other position
+ * saves `hueRaw` for that swatch.
  */
-export function hueFromSlider(deg: number, v: number, prefer?: number): number {
-  const hp = hueParts(deg, prefer);
-  return v === Math.round(hp.pos) ? deg : hueFrom(hp.swatch, v);
+export function hueCommit(deg: number, pos: number, swatch: number): number {
+  const hp = hueParts(deg, swatch);
+  if (hp.swatch === swatch && pos === hp.pos) return deg;
+  return hueFrom(swatch, pos);
 }
 
 // Colour helpers
