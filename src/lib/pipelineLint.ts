@@ -15,7 +15,7 @@
  */
 
 /** The files that implement the grade, relative to this directory. */
-export const PIPELINE_FILES = ["codm.ts", "gpuShader.ts", "gpuGrade.ts", "screenPreview.ts"] as const;
+export const PIPELINE_FILES = ["codm.ts", "gpuShader.ts", "gpuGrade.ts", "screenPreview.ts", "exposureEstimate.ts"] as const;
 
 export type Violation = { rule: "textbook-aces" | "pow-display-encode"; index: number; line: number; text: string };
 
