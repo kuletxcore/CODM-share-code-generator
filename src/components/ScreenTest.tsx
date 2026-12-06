@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { dropCaches, prepareShot, type Shot } from "@/lib/screenPreview";
+import PlainImg from "@/components/PlainImg";
 
 /*
  * Screen test: one screenshot of the visitor's own game, graded for every look.
@@ -194,8 +195,7 @@ export function ScreenTestBar({ looks }: { looks: number }) {
             className="relative flex flex-wrap items-center gap-4 p-3 sm:p-4"
           >
             <div className="relative h-16 w-28 shrink-0 overflow-hidden border border-line bg-black">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={shot.preview} alt="Your screenshot" className="h-full w-full object-cover" />
+              <PlainImg src={shot.preview} alt="Your screenshot" className="h-full w-full object-cover" />
               <span className="absolute inset-0 scanlines opacity-60" />
             </div>
             <div className="min-w-0 flex-1 basis-56">
