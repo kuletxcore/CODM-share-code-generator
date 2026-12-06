@@ -14,7 +14,9 @@ import {
   type Settings,
   type Zone,
   type ZoneKey,
+  SWATCH_COUNT,
   SWATCH_NAMES,
+  hueCommit,
   hueParts,
   LOOKS,
 } from "@/lib/codm";
@@ -1073,10 +1075,10 @@ function Editor() {
                               value={lb.hue}
                               min={0}
                               max={100}
-                              track={`linear-gradient(90deg,${swatchCss(lb.swatch)},${swatchCss((lb.swatch + 1) % 8)})`}
+                              track={`linear-gradient(90deg,${swatchCss(lb.swatch)},${swatchCss((lb.swatch + 1) % SWATCH_COUNT)})`}
                               onChange={(v) => {
                                 setHueHint((h) => ({ ...h, [k]: lb.swatch }));
-                                setZone(k, { hue: zoneHue(lb.swatch, v) });
+                                setZone(k, { hue: hueCommit(z.hue, v, lb.swatch) });
                               }}
                             />
                             <Slider

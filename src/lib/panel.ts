@@ -3,24 +3,29 @@
 //
 // Every slider is continuous: the game keeps its position as a 0–1 float and
 // shows it rounded to the nearest integer 0–100. It builds the colour key in float32 and saves `key × 1000`, truncated
-// toward zero. The functions here repeat that arithmetic with Math.fround, so
-// a value picked on a Filter Lab slider writes the same integer the game
-// would. Shown labels round to nearest.
+// toward zero. Tint, saturation, brightness and Range repeat that arithmetic
+// with Math.fround. Hue is `hueRaw` in codm.ts, the only slider-to-raw hue.
+// Shown labels round to nearest.
 
-import { hsvToRgb, SWATCH_NAMES, type Zone } from "./codm.ts";
+import {
+  HUE_SLIDER_MAX,
+  HUE_STEP_RAW,
+  HUE_SWATCH_RAW,
+  hsvToRgb,
+  hueFrom,
+  hueRaw,
+  SWATCH_COUNT,
+  SWATCH_NAMES,
+  type Zone,
+} from "./codm.ts";
 
-export { SWATCH_NAMES };
+export { SWATCH_NAMES, SWATCH_COUNT, hueRaw };
 
 const f = Math.fround;
 /** float32 `x × 1000`, truncated toward zero, as the game saves a key value. */
 const save = (x: number) => Math.trunc(f(f(x) * 1000));
 /** Slider position 0–100 as the 0–1 float the game holds. */
 const unit = (v: number) => f(v / 100);
-
-export const SWATCH_COUNT = 8;
-
-/** Raw hue for swatch `s` and slider `v`: (swatch + slider) × 45 / 360. */
-export const hueRaw = (s: number, v: number) => save(f(f(f(unit(v) + s) * 45) / 360));
 /** Raw tint: the slider itself. The tint bar never goes below 1. */
 export const tintRaw = (v: number) => save(unit(Math.max(1, v)));
 /** Raw brightness: lerp(−1, 1, slider), fused multiply-add. */
@@ -39,9 +44,10 @@ const label = (x: number) => Math.min(100, Math.max(0, Math.round(x)));
 /** Swatch and slider shown for a raw hue. `prefer` keeps slider 100 on the swatch the user picked. */
 export function hueControl(raw: number, prefer?: number): { swatch: number; pos: number } {
   const h = Math.min(1000, Math.max(0, raw));
-  if (prefer !== undefined && Math.abs(h - (prefer + 1) * 125) < 0.5) return { swatch: prefer, pos: 100 };
-  const swatch = Math.min(SWATCH_COUNT - 1, Math.floor(h / 125 + 1e-9));
-  return { swatch, pos: (h - swatch * 125) / 1.25 };
+  if (prefer !== undefined && Math.abs(h - (prefer + 1) * HUE_SWATCH_RAW) < 0.5)
+    return { swatch: prefer, pos: HUE_SLIDER_MAX };
+  const swatch = Math.min(SWATCH_COUNT - 1, Math.floor(h / HUE_SWATCH_RAW + 1e-9));
+  return { swatch, pos: (h - swatch * HUE_SWATCH_RAW) / HUE_STEP_RAW };
 }
 
 /** Continuous slider positions (0–100, unrounded) for a zone: where each handle sits. */
@@ -64,7 +70,7 @@ export function zoneLabels(z: Zone, prefer?: number) {
 }
 
 /** Zone fields after a slider is set, from the raw value the game would save. */
-export const zoneHue = (s: number, v: number) => (hueRaw(s, v) / 1000) * 360;
+export const zoneHue = hueFrom;
 export const zoneTint = (v: number) => tintRaw(v) / 10;
 export const zoneBri = (v: number) => briRaw(v) / 20 + 50;
 export const zoneSat = (v: number) => satRaw(v) / 20;
