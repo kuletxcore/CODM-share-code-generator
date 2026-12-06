@@ -216,3 +216,128 @@ test("golden vectors: the WebGL grade block matches the reference bytes", { skip
     await browser.close();
   }
 });
+
+type PreviewArg = { vert: string; frag: string; u: Record<string, number | number[]>; bytes: number[]; w: number; h: number };
+
+/** Runs in the page: draws the preview's own program over a byte texture and returns the 8-bit canvas pixels. */
+function runPreview(a: PreviewArg): { error?: string; px?: number[] } {
+  const canvas = document.createElement("canvas");
+  canvas.width = a.w;
+  canvas.height = a.h;
+  const gl = canvas.getContext("webgl", { antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: true });
+  if (!gl) return { error: "no webgl" };
+  const sh = (type: number, src: string) => {
+    const x = gl.createShader(type)!;
+    gl.shaderSource(x, src);
+    gl.compileShader(x);
+    if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x) ?? "compile");
+    return x;
+  };
+  const prog = gl.createProgram()!;
+  try {
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, a.vert));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, a.frag));
+  } catch (e) {
+    return { error: String(e) };
+  }
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return { error: gl.getProgramInfoLog(prog) ?? "link" };
+  gl.useProgram(prog);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, "aPos");
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, p, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, a.w, a.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(a.bytes));
+  gl.viewport(0, 0, a.w, a.h);
+  for (const [name, v] of Object.entries(a.u)) {
+    const l = gl.getUniformLocation(prog, name);
+    if (l === null) continue;
+    if (typeof v === "number") gl.uniform1f(l, v);
+    else if (name === "uSize") gl.uniform2fv(l, v);
+    else if (v.length === 3 || name === "uTint") gl.uniform3fv(l, v);
+    else gl.uniform4fv(l, v);
+  }
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  const px = new Uint8Array(a.w * a.h * 4);
+  gl.readPixels(0, 0, a.w, a.h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  return { px: Array.from(px) };
+}
+
+test("the preview shader with the default code lifts bytes 0-3 to 4 and keeps 4..255, with no bypass", { skip }, async (t) => {
+  const s = defaultSettings();
+  const g = gradeUniforms(s);
+  const w = 256,
+    h = 3;
+  // Row c puts the ramp on channel c, its reverse on the next and a scramble on the last.
+  const bytes: number[] = [];
+  for (let c = 0; c < h; c++)
+    for (let v = 0; v < w; v++) {
+      const px = [0, 0, 0, 255];
+      px[c] = v;
+      px[(c + 1) % 3] = 255 - v;
+      px[(c + 2) % 3] = (v * 7) % 256;
+      bytes.push(...px);
+    }
+  const u: PreviewArg["u"] = {
+    uTex: 0,
+    uBands: g.bands,
+    uTint: g.tint,
+    uP: g.params,
+    uPin: 0,
+    uSize: [w, h],
+    uSplitX: 0,
+    uLuma: g.luma,
+    uSmooth: g.smooth,
+    uGamma: g.displayGamma,
+    uInvGamma: g.invDisplayGamma,
+    uWhite: g.reinhardWhite,
+    uGame: g.useGameModel,
+    uKey0: g.key0,
+    uKey1Delta: g.key1Delta,
+    uKey2Delta: g.key2Delta,
+    uRamp: g.ramp,
+    uLuma709: g.luma709,
+    uExposure: g.exposure,
+    uTransfer: g.pixelTransfer,
+    uAces: g.aces,
+    uAcesE: g.acesE,
+    uAcesFloor: g.acesFloor,
+    uAcesWhite: g.acesWhite,
+  };
+  let browser;
+  try {
+    browser = await chromium!.launch();
+  } catch (e) {
+    bail(t, `chromium did not launch: ${(e as Error).message.split("\n")[0]}`);
+    return;
+  }
+  try {
+    const page = await browser.newPage();
+    const r = await page.evaluate(runPreview, { vert: VERT, frag: FRAG, u, bytes, w, h } satisfies PreviewArg);
+    if (r.error === "no webgl") {
+      bail(t, r.error);
+      return;
+    }
+    assert.equal(r.error, undefined, r.error);
+    let off = 0,
+      worst = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      if (i % 4 === 3) continue;
+      const d = Math.abs(r.px![i] - Math.max(bytes[i], 4));
+      if (d) off++;
+      worst = Math.max(worst, d);
+    }
+    t.diagnostic(`preview shader, default code: ${off} channels off, worst ${worst}`);
+    for (let v = 0; v < 4; v++) assert.equal(r.px![v * 4 + 0], 4, `byte ${v} on the first channel of row 0`);
+    assert.equal(off, 0, `${off} channels differ from max(byte, 4), worst ${worst}`);
+  } finally {
+    await browser.close();
+  }
+});

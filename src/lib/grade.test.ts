@@ -85,17 +85,6 @@ function referenceGrade(data: Uint8ClampedArray, s: Settings, E = 1) {
   // The keys themselves are pinned against the research reference model by
   // the parity vectors below; this oracle only checks the per-pixel pass.
   const k = previewKeys(s);
-  const shadows = k.key0;
-  const midtones = {
-    r: k.key0.r + k.key1Delta.r,
-    g: k.key0.g + k.key1Delta.g,
-    b: k.key0.b + k.key1Delta.b,
-    s: k.key0.s + k.key1Delta.s,
-  };
-  const highlights = k.highlights;
-  const ident = (q: { r: number; g: number; b: number; s: number }) =>
-    q.r === 1 && q.g === 1 && q.b === 1 && q.s === 1;
-  if (ident(shadows) && ident(midtones) && ident(highlights)) return;
   const [lx, ly, lz, lw] = k.ramp.map(f);
   const L709 = [f(0.2125), f(0.7154), f(0.0721)];
   const key = (c: "r" | "g" | "b" | "s", w1: number, w2: number) =>
@@ -186,10 +175,9 @@ test("paintGrade with a prebuilt plan matches applyGrade", () => {
 test("the reset state's absolute keys carry the 6500 K white balance", () => {
   // The game folds the master-temperature white balance into every key, so the
   // reset code's absolute keys are not identity (about 1.036, 0.978, 1.019).
-  // The preview removes it (SOURCE_BASELINE "neutral"), so its plan is neutral.
+  // The preview divides it out (SOURCE_BASELINE "neutral"), so its keys are identity.
   const k = packedKeys(defaultSettings()).shadows;
   assert.ok(Math.abs(k.r - 1.036) < 5e-3 && Math.abs(k.g - 0.978) < 5e-3 && Math.abs(k.b - 1.019) < 5e-3);
-  assert.equal(gradePlan(defaultSettings()).neutral, true);
 });
 
 test("a neutral zone does not accumulate rounding error", () => {
@@ -197,7 +185,6 @@ test("a neutral zone does not accumulate rounding error", () => {
   // applied exactly as the reference does.
   const s = defaultSettings();
   s.zones.global = { hue: 120, tint: 35, sat: 65, bri: 45 };
-  assert.equal(gradePlan(s).neutral, false);
   assertSameGrade(s, "global only");
 });
 
@@ -304,7 +291,7 @@ const PARITY = JSON.parse(readFileSync(new URL("./keyParity.json", import.meta.u
   number[],
 ][];
 
-test("packed keys match the reference model to float32 rounding", () => {
+test("packed keys match the reference model bit for bit", () => {
   let worst = 0;
   for (const [code, k0, k1, k2, ramp] of PARITY) {
     const s = decode(code);
@@ -320,14 +307,11 @@ test("packed keys match the reference model to float32 rounding", () => {
       want.forEach((w, j) => {
         const d = Math.abs(got[i][j] - w);
         worst = Math.max(worst, d);
-        assert.ok(
-          d <= 1e-6 * Math.max(1, Math.abs(w)),
-          `${code} [${i}][${j}] ${got[i][j]} vs ${w}`,
-        );
+        assert.equal(d, 0, `${code} [${i}][${j}] ${got[i][j]} vs ${w}`);
       }),
     );
   }
-  assert.ok(worst < 1e-6, `worst ${worst}`);
+  assert.equal(worst, 0);
 });
 
 test("Range edges are repaired left to right, never sorted", () => {
@@ -372,16 +356,29 @@ test("the tone map clamps from above only: negative lanes go through the curve",
   assert.ok(px[1] > 60 && px[2] > 60, `got ${Array.from(px)}`);
 });
 
-test("default code is exact identity in the preview (neutral baseline)", () => {
+test("default code lifts bytes 0-3 to 4 and leaves 4..255 unchanged, like the game", () => {
   assert.equal(SOURCE_BASELINE, "neutral");
   const k = previewKeys(defaultSettings());
   for (const z of [k.shadows, k.midtones, k.highlights])
     assert.deepEqual([z.r, z.g, z.b, z.s], [1, 1, 1, 1]);
-  assert.equal(gradePlan(defaultSettings()).neutral, true);
-  const d = fixture();
-  const before = d.slice();
-  applyGrade(d, defaultSettings());
-  assert.deepEqual(d, before);
+  // Every byte on every channel, with a different channel order per row so no lane is special.
+  const d = new Uint8ClampedArray(256 * 4 * 3);
+  for (let v = 0; v < 256; v++)
+    for (let c = 0; c < 3; c++) {
+      const o = (c * 256 + v) * 4;
+      d[o + c] = v;
+      d[o + ((c + 1) % 3)] = 255 - v;
+      d[o + ((c + 2) % 3)] = (v * 7) % 256;
+      d[o + 3] = 255;
+    }
+  const want = Array.from(d, (b, i) => (i % 4 === 3 ? b : Math.max(b, 4)));
+  const a = d.slice();
+  applyGrade(a, defaultSettings());
+  assert.deepEqual(Array.from(a), want);
+  const p = d.slice();
+  paintGrade(p, gradePlan(defaultSettings()));
+  assert.deepEqual(Array.from(p), want);
+  for (let v = 0; v < 4; v++) assert.equal(want[v * 4], 4, `byte ${v}`);
 });
 
 test("preview keys are absolute keys divided by the neutral code's keys", () => {

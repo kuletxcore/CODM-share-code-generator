@@ -588,8 +588,6 @@ export type GradePlan = {
   bri: Float64Array;
   /** 1 when the zone would change anything at all, 0 when it is a no-op. */
   live: Uint8Array;
-  /** True when no zone can do anything, so the whole grade is a no-op. */
-  neutral: boolean;
   /** Scene exposure E (> 0): the decoded screenshot is divided by E before the ramps and multiplied by E after the key. */
   exposure: number;
   /** Arithmetic of the game-path pixel block: float32, or binary16 like a mediump GPU. */
@@ -834,10 +832,6 @@ export function rangeEdges(r0: number, r1: number, r2: number, r3: number) {
   return e as [number, number, number, number];
 }
 
-function keyNearlyNeutral(k: Key4) {
-  return k.r === 1 && k.g === 1 && k.b === 1 && k.s === 1;
-}
-
 const sub = (a: Key4, b: Key4): Key4 => ({
   r: f32(a.r - b.r),
   g: f32(a.g - b.g),
@@ -886,7 +880,7 @@ export function packedKeys(s: Settings) {
  * What the preview's source pixels already contain. Screenshots were rendered
  * by the game with the default (neutral) code, whose keys already carry the
  * 6500 K white balance. "neutral": preview applies the grade relative to that
- * code (key rgb / neutral key rgb), so the default code is exact identity.
+ * code (key rgb / neutral key rgb), so the default code leaves every byte from 4 up unchanged and lifts 0-3 to 4, as the game does.
  * "none": apply the absolute keys, as if the source had no grade at all.
  */
 export const SOURCE_BASELINE: "neutral" | "none" = "neutral";
@@ -952,10 +946,6 @@ export function gradePlan(s: Settings, opts?: GradeOptions): GradePlan {
   // Relative to the neutral code (SOURCE_BASELINE); GPU reads the same plan.
   const packed = previewKeys(s);
   const toVec = (k: Key4) => new Float64Array([k.r, k.g, k.b, k.s]);
-  const gameNeutral =
-    keyNearlyNeutral(packed.shadows) &&
-    keyNearlyNeutral(packed.midtones) &&
-    keyNearlyNeutral(packed.highlights);
   return {
     ...b,
     ramp: new Float64Array(packed.ramp),
@@ -968,9 +958,6 @@ export function gradePlan(s: Settings, opts?: GradeOptions): GradePlan {
     sat,
     bri,
     live,
-    neutral: USE_GAME_KEY_MODEL
-      ? gameNeutral
-      : !live[0] && !live[1] && !live[2] && !live[3],
     exposure,
     precision,
   };
@@ -986,10 +973,8 @@ export function applyGrade(data: Uint8ClampedArray, s: Settings, opts?: GradeOpt
  * buffers that share one grade.
  */
 export function paintGrade(data: Uint8ClampedArray, plan: GradePlan) {
-  // Nothing to do: the code is the reset state. Skipping the loop entirely is
-  // what makes "no filter" free instead of a full-frame pass.
-  if (plan.neutral) return;
-
+  // No early return for the reset code: the game still runs every pixel through
+  // the tone map, so bytes 0-3 come out as 4 even with no filter set.
   if (USE_GAME_KEY_MODEL) {
     paintGameGrade(data, plan);
     return;
@@ -1137,7 +1122,6 @@ export function gradeUniforms(s: Settings, opts?: GradeOptions) {
     acesE: ACES_E,
     acesFloor: ACES_FLOOR,
     acesWhite: ACES_WHITE,
-    neutral: p.neutral ? 1 : 0,
   };
 }
 
