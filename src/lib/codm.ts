@@ -682,7 +682,7 @@ function bandTint(c: [number, number, number]): [number, number, number] {
 
 /** Master temperature -> the colour temperature the white balance asks for. */
 function wbTemperature(t: number) {
-  const k0 = 6500,
+  const k0 = MASTER_TEMPERATURE,
     kmax = 15000;
   t = f32(t);
   if (t < k0) return f32(f32(f32(f32(k0 - t) / k0) * f32(kmax - k0)) + k0);
