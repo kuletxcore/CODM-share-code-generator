@@ -10,7 +10,8 @@
  * reference does. Constants come from gradeUniforms(), as the preview
  * uploads them; keys, ramps and exposure come from each golden case.
  *
- * Run with `npm test`.
+ * Run with `npm test`. `npm run test:webgl` (REQUIRE_WEBGL=1) needs Playwright and
+ * a launchable Chromium and fails instead of skipping; CI uses it.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -145,9 +146,16 @@ function runInPage(a: PageArg): { error?: string; highp?: number[]; out?: number
 }
 
 const chromium = loadChromium();
-const skip = !existsSync(GOLDEN) ? "no uberGolden.json" : !chromium ? "playwright not installed" : false;
+const mustRun = process.env.REQUIRE_WEBGL === "1";
+const skip = mustRun ? false : !existsSync(GOLDEN) ? "no uberGolden.json" : !chromium ? "playwright not installed" : false;
+/** Skips, unless the run must exercise WebGL, where a skip would hide a broken setup. */
+const bail = (t: { skip: (m: string) => void }, why: string) => {
+  assert.ok(!mustRun, `WebGL parity cannot run: ${why}`);
+  t.skip(why);
+};
 
 test("golden vectors: the WebGL grade block matches the reference bytes", { skip }, async (t) => {
+  assert.ok(!mustRun || (existsSync(GOLDEN) && chromium), "REQUIRE_WEBGL=1 needs uberGolden.json and the playwright package");
   const g = JSON.parse(readFileSync(GOLDEN, "utf8")) as Golden;
   // The preview shader runs at highp (binary32); the f16 cases model mediump and are the CPU test's job.
   const cases = g.cases.filter((c) => c.precision === "f32");
@@ -157,7 +165,7 @@ test("golden vectors: the WebGL grade block matches the reference bytes", { skip
   try {
     browser = await chromium!.launch();
   } catch (e) {
-    t.skip(`chromium did not launch: ${(e as Error).message.split("\n")[0]}`);
+    bail(t, `chromium did not launch: ${(e as Error).message.split("\n")[0]}`);
     return;
   }
   try {
@@ -178,7 +186,7 @@ test("golden vectors: the WebGL grade block matches the reference bytes", { skip
       cases: cases.map((c) => ({ keys: c.keys, exposure: c.exposure })),
     } satisfies PageArg);
     if (r.error === "no webgl" || r.error?.startsWith("no float")) {
-      t.skip(r.error);
+      bail(t, r.error);
       return;
     }
     assert.equal(r.error, undefined, r.error);
@@ -200,7 +208,8 @@ test("golden vectors: the WebGL grade block matches the reference bytes", { skip
       });
     });
     t.diagnostic(`webgl f32: ${off}/${total} channels off, worst ${worst}`);
-    // Same tolerances as the CPU golden test (gradeBlock.test.ts).
+    // Looser than the CPU f32 test (gradeBlock.test.ts, exact): a GPU driver may fuse or
+    // reorder operations. SwiftShader in headless Chromium gives 0 off today.
     assert.ok(worst <= 1, `worst ${worst}`);
     assert.ok(off / total <= 2e-3, `${off} of ${total} channels differ`);
   } finally {
