@@ -45,20 +45,21 @@ function frame() {
 
 const EXPOSURES = [0.5, 1, 1.3, 2];
 
-test("the neutral code is an identity at any scene exposure", () => {
+test("the default code keeps bytes 4..255 and lifts 0-3 to 4 at any scene exposure", () => {
+  const floorByte = Math.round(encodeDisplay(1e-4) * 255);
+  assert.equal(floorByte, 4);
   for (const E of EXPOSURES) {
     const plan = gradePlan(defaultSettings(), { exposure: E });
-    assert.equal(plan.neutral, true);
     assert.equal(plan.exposure, E);
     const d = frame();
-    const before = d.slice();
+    const want = d.map((b, i) => (i % 4 === 3 ? b : Math.max(b, floorByte)));
     applyGrade(d, defaultSettings(), { exposure: E });
-    assert.deepEqual(d, before, `E ${E}`);
+    assert.deepEqual(d, want, `E ${E}`);
   }
 });
 
 test("the grade block with neutral keys round-trips every byte the decode can invert, at any E", () => {
-  // Without the neutral bypass: divide by E, grade with identity keys, multiply by E, encode.
+  // Divide by E, grade with identity keys, multiply by E, encode.
   // Bytes 0–3 decode to the tone map's floor (no unique inverse), so they come back as the floor's byte.
   const ramp = gradePlan(defaultSettings()).ramp;
   for (const E of EXPOSURES) {
@@ -130,7 +131,6 @@ test("GPU uniforms carry the CPU plan, exposure and transfer constants", () => {
       assert.deepEqual(u.key2Delta, Array.from(p.key2Delta));
       assert.deepEqual(u.ramp, Array.from(p.ramp));
       assert.equal(u.exposure, E);
-      assert.equal(u.neutral, p.neutral ? 1 : 0);
       assert.equal(u.invDisplayGamma, f(0.4545));
       assert.equal(u.displayGamma, 1 / f(0.4545));
       assert.equal(u.acesWhite, f(f(50.001) + f(0.001)));
@@ -171,7 +171,6 @@ test("the CPU grade and a shader-maths port driven only by gradeUniforms agree t
   for (const s of settings)
     for (const E of EXPOSURES) {
       const u = gradeUniforms(s, { exposure: E });
-      if (u.neutral) continue;
       const d = frame();
       const cpu = d.slice();
       applyGrade(cpu, s, { exposure: E });
@@ -249,7 +248,6 @@ test("precision f16 rounds the grade block to binary16 and stays close to f32", 
   let worst = 0;
   for (const look of LOOKS.slice(0, 12)) {
     const s = decode(look.code)!;
-    if (gradePlan(s).neutral) continue;
     const a = frame();
     const b = a.slice();
     applyGrade(a, s, { precision: "f32" });
@@ -319,7 +317,8 @@ test("golden vectors: the grade block matches the reference bytes", { skip: !exi
     });
   }
   for (const [k, v] of Object.entries(stats)) t.diagnostic(`${k}: ${v.off}/${v.total} channels off, worst ${v.worst}`);
-  assert.ok(keyErr <= 1e-6, `keys differ by ${keyErr}`);
+  // The file stores the reference's own float32 keys, so the packed keys match bit for bit.
+  assert.equal(keyErr, 0, `keys differ by ${keyErr}`);
   assert.deepEqual(Object.keys(stats).sort(), ["f16", "f32"], "both CPU precisions must have run");
   for (const [k, v] of Object.entries(stats)) assert.ok(v.total > 0, `${k}: no channels compared`);
   // The ACES coefficients are the reference's own (derived from the Narkowicz constants, see

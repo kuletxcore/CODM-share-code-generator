@@ -24,7 +24,7 @@ For each of Simple, Shadows, Midtones and Highlights:
 - **Range repair:** each Range value is clamped to 0–5 (raw / 1000), then walked left to right; a value not above the previous one becomes that value + 0.01 (including the midtone pair). No clamp after the repair.
 - Key maths runs in float32 (`Math.fround` at each step); the keys match the reference model within 1 ULP.
 
-**Preview baseline (assumption).** Screenshots were already rendered by the game with the neutral code, so they already carry the 6500 K white balance. The preview applies each key relative to the neutral code's key (`rgb / neutral rgb`; saturation and ramps unchanged), so the default code is an exact identity and is skipped. Absolute keys stay exported for parity tests. `SOURCE_BASELINE` in `src/lib/codm.ts` switches this (`"neutral"` or `"none"` for absolute keys); CPU and GPU both read the same plan.
+**Preview baseline (assumption).** Screenshots were already rendered by the game with the neutral code, so they already carry the 6500 K white balance. The preview applies each key relative to the neutral code's key (`rgb / neutral rgb`; saturation and ramps unchanged), so the default code leaves every byte from 4 up unchanged. It is not skipped: the game runs every pixel through the tone map, whose floor lifts bytes 0–3 to 4, and the preview does the same. Absolute keys stay exported for parity tests. `SOURCE_BASELINE` in `src/lib/codm.ts` switches this (`"neutral"` or `"none"` for absolute keys); CPU and GPU both read the same plan.
 
 There is no lookup table on this path.
 
@@ -47,7 +47,7 @@ A screenshot was rendered at its own exposure, so the decode in the next section
 c = decode(display) / E        →  grade (steps 1–4)  →  × max(E, 0)  →  tone map, encode
 ```
 
-With a neutral key (`key.rgb = 1`, `s = 1`) this is `decode(display)` again, so the reset code stays an identity at any `E`. `E` only changes the result through the luma ramps (and saturation, which reads `L`): a larger `E` moves a pixel towards Shadows. A key with no ramp difference and `s = 1` commutes with `E`.
+With a neutral key (`key.rgb = 1`, `s = 1`) this is `decode(display)` again, so the reset code keeps every byte from 4 up at any `E` (bytes 0–3 come back as 4). `E` only changes the result through the luma ramps (and saturation, which reads `L`): a larger `E` moves a pixel towards Shadows. A key with no ramp difference and `s = 1` commutes with `E`.
 
 **Exposure is automatic in the game, not a setting.** There is no exposure option for players: the game picks it from the map and the light in the scene. `E` is therefore not part of a share code, and the site does not offer it as a game option. `gradePlan`, `applyGrade` and `gradeUniforms` take `{ exposure }` (default `DEFAULT_EXPOSURE = 1`; it must be finite and above 0), and the WebGL `render` takes the same option for both sides of the compare wipe. Fitted on real screenshots, `E` comes out between about 1.05 and 1.52 (median about 1.4), so a still is not usually at exposure 1.
 
@@ -103,7 +103,7 @@ Those ACES coefficients, the floor, and the inverse root are also named hooks (`
 
 The site previews on static, already tone-mapped LDR screenshots, so this inverse is the practical way to recover a working linear range. It is exact on midtones for this curve, but ACES is many-to-one near and above its white point, so pre-tone-map highlights cannot be recovered uniquely. After the inverse, display values around 0.91 and up already map to scene-linear luma ≥ 1, so the default Highlights ramp *can* affect near-white regions of a still; that is expected, and it will still not match bloomed in-game highlights pixel-for-pixel.
 
-A neutral (default) code is an exact identity: the pixel loop is skipped, so the tone-map round trip is not applied to an already-correct screenshot.
+The default code is not special-cased. Every pixel goes through the tone map, so bytes 0–3 come out as 4 and bytes 4–255 come back unchanged, on the CPU and in the WebGL shader; `grade.test.ts`, `gradeBlock.test.ts` and `gpuShader.test.ts` pin this.
 
 ### What the preview leaves out
 
@@ -129,6 +129,6 @@ The codec already had the right units, the handle + 100 falloff, and the Apex (C
 
 ## Golden vectors
 
-`src/lib/gradeBlock.test.ts` checks the float32 grade block against `src/lib/uberGolden.json` when that file is present, and skips otherwise (`UBER_GOLDEN=<path>` points it at another file). The fixture is numbers only: `inputs` is base64 of N 8-bit RGB triples; each case has a share `code`, `keys` = `[key0, Δ1, Δ2, ramp]` as float32 values, and `out`, base64 of the N expected triples. The expected path is: decode each byte (exact inverse encode, then inverse ACES), divide by the reset code's absolute key colour (its white balance), round to float32, run the block at `E = 1` in float32, and store with `Uint8ClampedArray` rounding (ties to even). A case whose three band keys all equal the reset key returns its input unchanged. The test also checks each code packs to the fixture's keys within 1e-6. It allows a few channels to differ by one step, because the reference may round the tone-map constants differently from the textbook five.
+`src/lib/gradeBlock.test.ts` checks the float32 grade block against `src/lib/uberGolden.json` when that file is present, and skips otherwise (`UBER_GOLDEN=<path>` points it at another file). The fixture is numbers only: `inputs` is base64 of N 8-bit RGB triples; each case has a share `code`, `keys` = `[key0, Δ1, Δ2, ramp]` as float32 values, and `out`, base64 of the N expected triples. The expected path is: decode each byte (exact inverse encode, then inverse ACES), divide by the reset code's absolute key colour (its white balance), round to float32, run the block at `E = 1` in float32, and store with `Uint8ClampedArray` rounding (ties to even). The test also checks that each code packs to the fixture's keys bit for bit (`keyParity.json` is held to the same standard). It allows a few channels to differ by one step, because the reference may round the tone-map constants differently from the textbook five.
 
 The GPU shader follows both flags through `gradeUniforms`. Update the oracle in `src/lib/grade.test.ts` only if you change the grade maths itself.

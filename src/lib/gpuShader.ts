@@ -51,9 +51,6 @@ uniform vec4 uAces;
 uniform float uAcesE;
 uniform float uAcesFloor;
 uniform float uAcesWhite;
-// 1 when a side's code is neutral: the CPU path skips the pixel loop then, so the GPU must too.
-uniform float uNeutral;
-uniform float uNeutralB;
 
 float luma(vec3 c){ return dot(c, uLuma); }
 float smoothB(float a, float b, float x){
@@ -129,7 +126,6 @@ vec3 gradeGame(vec3 c, vec4 k0, vec4 d1, vec4 d2, vec4 ramp){
   return gradeBlock(toLinear(c) / uExposure, k0, d1, d2, ramp);
 }
 vec3 grade(vec3 c, bool pin){
-  if ((pin ? uNeutralB : uNeutral) > 0.5) return c;
   if (uGame > 0.5) {
     return pin
       ? gradeGame(c, uKey0B, uKey1DeltaB, uKey2DeltaB, uRampB)

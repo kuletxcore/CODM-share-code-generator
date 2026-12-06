@@ -86,9 +86,7 @@ function init(canvas: HTMLCanvasElement): GradeGpu | null {
     uAces = u("uAces"),
     uAcesE = u("uAcesE"),
     uAcesFloor = u("uAcesFloor"),
-    uAcesWhite = u("uAcesWhite"),
-    uNeutral = u("uNeutral"),
-    uNeutralB = u("uNeutralB");
+    uAcesWhite = u("uAcesWhite");
   let w = 1,
     h = 1;
 
@@ -121,7 +119,6 @@ function init(canvas: HTMLCanvasElement): GradeGpu | null {
       gl.uniform1f(uAcesE, g.acesE);
       gl.uniform1f(uAcesFloor, g.acesFloor);
       gl.uniform1f(uAcesWhite, g.acesWhite);
-      gl.uniform1f(uNeutral, g.neutral);
       gl.uniform1f(uPin, pin ? 1 : 0);
       if (pin) {
         const b = gradeUniforms(pin, opts);
@@ -132,7 +129,6 @@ function init(canvas: HTMLCanvasElement): GradeGpu | null {
         gl.uniform4fv(uKey1DeltaB, b.key1Delta);
         gl.uniform4fv(uKey2DeltaB, b.key2Delta);
         gl.uniform4fv(uRampB, b.ramp);
-        gl.uniform1f(uNeutralB, b.neutral);
       }
       gl.uniform2f(uSize, w, h);
       // same rounding as the CPU compositor: original left of round(w * split)
