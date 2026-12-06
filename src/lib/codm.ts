@@ -192,11 +192,6 @@ export function decode(code: string): Settings | null {
   return r.ok ? r.settings : null;
 }
 
-/** The game's Range repair. Alias of `rangeEdges` (float32, see there). */
-export function rangeKeys(r0: number, r1: number, r2: number, r3: number): [number, number, number, number] {
-  return rangeEdges(r0, r1, r2, r3);
-}
-
 /**
  * Pull a share code out of pasted text such as "Hajin: 0_1_30_...", a share
  * link, or a code with stray spaces. Returns the 22 numbers joined by "_", or
@@ -280,10 +275,6 @@ export function hsvToRgb(h: number, s: number, v: number): [number, number, numb
     return v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
   };
   return [f(5), f(3), f(1)];
-}
-
-export function hueToRgb(h: number): [number, number, number] {
-  return hsvToRgb(h, 1, 1);
 }
 
 /** Rec.601 — used when a Shadows/Midtones/Highlights tint also darkens. */
