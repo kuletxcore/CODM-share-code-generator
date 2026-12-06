@@ -286,9 +286,12 @@ export function hueCommit(deg: number, pos: number, swatch: number): number {
  */
 const USE_GAME_KEY_MODEL = true;
 
-const LUMA_R = USE_GAME_KEY_MODEL ? 0.299 : 0.2126;
-const LUMA_G = USE_GAME_KEY_MODEL ? 0.587 : 0.7152;
-const LUMA_B = USE_GAME_KEY_MODEL ? 0.114 : 0.0722;
+const REC601_R = 0.299,
+  REC601_G = 0.587,
+  REC601_B = 0.114;
+const LUMA_R = USE_GAME_KEY_MODEL ? REC601_R : 0.2126;
+const LUMA_G = USE_GAME_KEY_MODEL ? REC601_G : 0.7152;
+const LUMA_B = USE_GAME_KEY_MODEL ? REC601_B : 0.0722;
 
 export function hsvToRgb(h: number, s: number, v: number): [number, number, number] {
   const x = (((h % 360) + 360) % 360) / 60;
@@ -299,9 +302,19 @@ export function hsvToRgb(h: number, s: number, v: number): [number, number, numb
   return [f(5), f(3), f(1)];
 }
 
-/** Rec.601 — used when a Shadows/Midtones/Highlights tint also darkens. */
-export const luma601 = (r: number, g: number, b: number) =>
-  0.299 * r + 0.587 * g + 0.114 * b;
+/**
+ * Rec.601 in the game's float32 order: the green product is rounded first,
+ * then red and blue are fused multiply-adds (one rounding each). A product of
+ * two float32 values is exact in a double, so only the sum is rounded. A
+ * left-to-right sum is a different number. Zone keys darken with this.
+ */
+export function luma601(r: number, g: number, b: number) {
+  const f = Math.fround;
+  const R = f(REC601_R),
+    G = f(REC601_G),
+    B = f(REC601_B);
+  return f(b * B + f(r * R + f(g * G)));
+}
 
 /**
  * Rec.709 weights used to pick the zone blend from a linear-light pixel.
@@ -311,7 +324,11 @@ export const LUMA709 = [0.2125, 0.7154, 0.0721] as const;
 export const luma709 = (r: number, g: number, b: number) =>
   LUMA709[0] * r + LUMA709[1] * g + LUMA709[2] * b;
 
-/** Alias kept for older call sites; equals Rec.601 under the game model. */
+/**
+ * Plain sum for the analyser and the legacy grade. Under the game model the
+ * weights are Rec.601, but this is not `luma601`: the keys need the float32
+ * fused order.
+ */
 export const luma = (r: number, g: number, b: number) =>
   LUMA_R * r + LUMA_G * g + LUMA_B * b;
 
@@ -682,23 +699,9 @@ function hsvKey(h: number, s: number): [number, number, number] {
   return rows[((sector % 6) + 6) % 6];
 }
 
-/** Rec.601 coefficients as float32. */
-const L601_R = f32(0.299),
-  L601_G = f32(0.587),
-  L601_B = f32(0.114);
-
-/**
- * Rec.601 luma in the game's float32 operation order: green product first,
- * then red and blue as fused multiply-adds (one rounding each). A product of
- * two float32 values is exact in a double, so only the sum is rounded.
- */
-function luma601f([r, g, b]: [number, number, number]) {
-  return f32(b * L601_B + f32(r * L601_R + f32(g * L601_G)));
-}
-
 /** A zone's tint colour darkened by its own Rec.601 luma (divide by the rounded reciprocal). */
 function bandTint(c: [number, number, number]): [number, number, number] {
-  const inv = f32(1 / luma601f(c));
+  const inv = f32(1 / luma601(c[0], c[1], c[2]));
   return [f32(c[0] / inv), f32(c[1] / inv), f32(c[2] / inv)];
 }
 
@@ -755,7 +758,7 @@ export function whiteBalance(
   temperature = MASTER_TEMPERATURE,
 ): [number, number, number] {
   const rgb = cctToRgb(wbTemperature(temperature));
-  const L = luma601f(rgb);
+  const L = luma601(rgb[0], rgb[1], rgb[2]);
   return [f32(rgb[0] / L), f32(rgb[1] / L), f32(rgb[2] / L)];
 }
 const WB = whiteBalance();

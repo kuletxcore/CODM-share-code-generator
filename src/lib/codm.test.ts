@@ -19,6 +19,8 @@ import {
   defaultSettings,
   encode,
   hueCommit,
+  luma,
+  luma601,
   hueFrom,
   hueParts,
   gradePlan,
@@ -27,6 +29,22 @@ import {
   type Zone,
 } from "./codm.ts";
 import { hueRaw } from "./panel.ts";
+
+test("Rec.601 luma is the green-first float32 fused multiply-add", () => {
+  const f = Math.fround;
+  const r = 0;
+  const g = 0.05;
+  const b = 0;
+  const naive = f(0.299 * r + 0.587 * g + 0.114 * b);
+  const fma = f(b * f(0.114) + f(r * f(0.299) + f(g * f(0.587))));
+  assert.notEqual(fma, naive);
+  assert.equal(
+    luma601(r, g, b),
+    fma,
+    "use luma601: green product first, then red and blue as float32 fused multiply-adds, not a left-to-right sum",
+  );
+  assert.notEqual(luma(r, g, b), luma601(r, g, b));
+});
 
 test("default settings encode to the default code", () => {
   assert.equal(encode(defaultSettings()), DEFAULT_CODE);
