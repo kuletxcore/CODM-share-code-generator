@@ -10,7 +10,7 @@ import {
   checkCode,
   packedKeys,
   parseFields,
-  rangeKeys,
+  rangeEdges,
   LOOKS,
   lookSlug,
   PRESETS,
@@ -113,8 +113,8 @@ test("decode imports what the game imports, clamped as the game renders it", () 
 
 test("Range repair pushes out-of-order values 0.01 above the previous one", () => {
   const f = Math.fround;
-  assert.deepEqual(rangeKeys(30, 300, 1000, 1500), [f(0.03), f(0.3), 1, 1.5]);
-  const [d, m0, m1, b0] = rangeKeys(500, 500, 400, 9000);
+  assert.deepEqual(rangeEdges(30, 300, 1000, 1500), [f(0.03), f(0.3), 1, 1.5]);
+  const [d, m0, m1, b0] = rangeEdges(500, 500, 400, 9000);
   assert.equal(d, 0.5);
   assert.ok(Math.abs(m0 - 0.51) < 1e-6);
   assert.ok(Math.abs(m1 - 0.52) < 1e-6);
