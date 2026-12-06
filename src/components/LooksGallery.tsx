@@ -7,6 +7,7 @@ import { DEFAULT_CODE, GAMES, LOOKS, applyGrade, decode, drawSample, lookSlug, w
 import { announceCopy, copyText } from "@/components/ImportGuide";
 import { useScreenTest } from "@/components/ScreenTest";
 import ShotFrame from "@/components/ShotFrame";
+import PlainImg from "@/components/PlainImg";
 import { DEFAULT_SAMPLE, loadSample } from "@/lib/samples";
 import { shotCardImage } from "@/lib/screenPreview";
 
@@ -101,8 +102,7 @@ function Art({ look, thumb = false, split = 0 }: { look: Look; thumb?: boolean; 
       />
     );
   return look.image ? (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
+    <PlainImg
       src={thumb ? look.image.replace("/looks/", "/looks/thumb/") : look.image}
       alt=""
       width={thumb ? 352 : 960}
