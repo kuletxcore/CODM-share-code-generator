@@ -19,3 +19,32 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  # The golden vectors, strict: a missing or truncated golden file fails instead of skipping.
+  # CPU grade at float32 (exact) and binary16, 134 codes x 128 inputs.
+  golden:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run test:golden
+
+  # The shipped WebGL shader against the same golden bytes, in headless Chromium (software
+  # rendering). Playwright is installed here only, so it stays out of package.json.
+  webgl-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm install --no-save --no-audit --no-fund playwright@1.65.2
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:webgl

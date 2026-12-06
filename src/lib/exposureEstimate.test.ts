@@ -127,3 +127,72 @@ test("lossy formats are recognised by type", () => {
   assert.ok(!isLossyType("image/png"));
   assert.ok(!isLossyType(""));
 });
+
+import { createRequire } from "node:module";
+import { acesForward, defaultSettings, encodeDisplay, gradePlan, makeGradeBlock } from "./codm.ts";
+
+/** Scene light put through the shipped grade (default/neutral keys, f32) at exposure E, then quantised to bytes the way the golden tests do. */
+function pipelineFrame(E: number, seed = 1, width = 160, height = 120) {
+  const r = rng(seed);
+  const pixels = width * height;
+  const d = new Uint8ClampedArray(pixels * 4);
+  const block = makeGradeBlock(gradePlan(defaultSettings(), { exposure: E, precision: "f32" }));
+  const out = [0, 0, 0];
+  for (let i = 0; i < pixels; i++) {
+    const L = 2 ** (-8 + 10 * r());
+    block(quantise(RG, L * (0.5 + r())), quantise(RG, L * (0.5 + r())), quantise(B, L * (0.5 + r())), out);
+    for (let ch = 0; ch < 3; ch++) {
+      const v = out[ch];
+      d[i * 4 + ch] = Number.isNaN(v) ? 0 : Math.floor(Math.min(Math.max(v, 0), 1) * 255 + 0.5);
+    }
+    d[i * 4 + 3] = 255;
+  }
+  return { data: d, width, height };
+}
+
+test("displayByte is the grade's derived ACES path, then the game encode, to a byte", () => {
+  assert.equal(displayByte(0), 4);
+  assert.equal(displayByte(1e5), 255);
+  for (let e = -16; e <= 8; e += 0.05) {
+    const x = 2 ** e;
+    const y = encodeDisplay(acesForward(x > 0 ? x : 0));
+    const want = Math.min(255, Math.floor(y * 255 + 0.5));
+    assert.equal(displayByte(x), want, `x=${x}`);
+  }
+});
+
+for (const E of [1.0, 1.25, 1.45, 1.6]) {
+  test(`a lossless frame from the grade at E = ${E} gives E back`, () => {
+    const est = estimateExposure(histograms(pipelineFrame(E, Math.round(E * 100)).data));
+    assert.equal(est.confidence, "lattice");
+    assert.ok(Math.abs(est.E - E) <= 0.02, `got ${est.E}`);
+    assert.ok(est.margin > 0.12);
+  });
+}
+
+type SharpFn = typeof import("sharp")["default"];
+
+test("a JPEG round-trip at typical quality has no lattice and gets the typical 1.4", async (t) => {
+  let sharp: SharpFn | null = null;
+  try {
+    sharp = createRequire(import.meta.url)("sharp") as SharpFn;
+  } catch {
+    t.skip("sharp is not installed");
+    return;
+  }
+  const E = 1.25;
+  const { data, width, height } = pipelineFrame(E, 125);
+  const lossless = estimateExposure(histograms(data));
+  assert.equal(lossless.confidence, "lattice");
+  assert.ok(Math.abs(lossless.E - E) <= 0.02, `lossless got ${lossless.E}`);
+  for (const quality of [75, 85, 90]) {
+    const jpeg = await sharp(Buffer.from(data), { raw: { width, height, channels: 4 } })
+      .jpeg({ quality })
+      .toBuffer();
+    const { data: raw } = await sharp(jpeg).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const est = estimateExposure(histograms(raw));
+    assert.equal(est.confidence, "prior", `q${quality} confidence`);
+    assert.equal(est.E, TYPICAL_EXPOSURE, `q${quality} got ${est.E}`);
+    assert.ok(est.margin < 0.12, `q${quality} margin ${est.margin}`);
+  }
+});
