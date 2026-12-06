@@ -320,12 +320,18 @@ test("golden vectors: the grade block matches the reference bytes", { skip: !exi
   }
   for (const [k, v] of Object.entries(stats)) t.diagnostic(`${k}: ${v.off}/${v.total} channels off, worst ${v.worst}`);
   assert.ok(keyErr <= 1e-6, `keys differ by ${keyErr}`);
-  // This app keeps the rounded Narkowicz constants (2.51, 0.03, 2.43, 0.59, 0.14); the
-  // reference spells them slightly differently, so a few channels may move by one step.
+  assert.deepEqual(Object.keys(stats).sort(), ["f16", "f32"], "both CPU precisions must have run");
+  for (const [k, v] of Object.entries(stats)) assert.ok(v.total > 0, `${k}: no channels compared`);
+  // The ACES coefficients are the reference's own (derived from the Narkowicz constants, see
+  // acesCoef), so float32 is bit-exact: any byte that moves is a regression.
   for (const [k, v] of Object.entries(stats)) {
-    // f16: the few channels that differ sit next to binary16 overflow, where the order of
-    // rounding decides the byte; keep them rare.
-    assert.ok(v.worst <= (k === "f32" ? 1 : 8), `${k} worst ${v.worst}`);
+    if (k === "f32") {
+      assert.equal(v.off, 0, `f32: ${v.off} of ${v.total} channels differ, worst ${v.worst}`);
+      continue;
+    }
+    // f16 (test-only; the app grades in f32): the few channels that differ sit next to
+    // binary16 overflow, where the order of rounding decides the byte; keep them rare.
+    assert.ok(v.worst <= 8, `${k} worst ${v.worst}`);
     assert.ok(v.off / v.total <= 2e-3, `${k}: ${v.off} of ${v.total} channels differ`);
   }
 });

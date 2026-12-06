@@ -5,6 +5,13 @@ import nextTs from "eslint-config-next/typescript";
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
+  {
+    // The static export has nothing for next/image to optimise, so plain
+    // images go through this one component instead of a disable comment
+    // at each use (src/lib/noImgDisable.test.ts rejects new comments).
+    files: ["src/components/PlainImg.tsx"],
+    rules: { "@next/next/no-img-element": "off" },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:

@@ -25,6 +25,7 @@ import ImportGuide, { copyCode, copyText } from "@/components/ImportGuide";
 import { hashFor, readHash, shareUrl } from "@/lib/shareUrl";
 import { lookName, nameFor, remove as removeCode, save as saveCode } from "@/lib/myCodes";
 import MyCodesPanel, { useMyCodes } from "@/components/MyCodesPanel";
+import PlainImg from "@/components/PlainImg";
 import TonalScope from "@/components/TonalScope";
 import { rangeEdgeRaw, swatchCss, zoneBri, zoneHue, zonePositions, zoneSat, zoneTint } from "@/lib/panel";
 import { createGradeGpu, type GradeGpu } from "@/lib/gpuGrade";
@@ -199,8 +200,7 @@ function DropZone({
       }`}
     >
       {url && (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={url} alt="" className="absolute inset-0 h-full w-full object-cover opacity-70" />
+        <PlainImg src={url} alt="" className="absolute inset-0 h-full w-full object-cover opacity-70" />
       )}
       {url && <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-transparent" />}
       <div className="relative">
@@ -726,8 +726,7 @@ function Editor() {
       <header className="flex flex-wrap items-end justify-between gap-4 pt-5 sm:pt-10">
         <div>
         <div className="flex items-center gap-3 sm:block">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
+          <PlainImg
             src="/brand/codm-logo.svg"
             alt="Call of Duty: Mobile"
             width={1442}

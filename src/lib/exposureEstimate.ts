@@ -11,7 +11,7 @@
  * mantissa, 5-bit exponent). Every displayed byte therefore comes from one of a
  * few thousand scene values c, put through
  *
- *   x = c·E → Narkowicz ACES → max(·, 1e-4) → exp2(log2(y)·float32(0.4545)) → floor(v·255 + 0.5)
+ *   x = c·E → derived ACES (acesForward) → max(·, 1e-4) → exp2(log2(y)·float32(0.4545)) → floor(v·255 + 0.5)
  *
  * In the midtones blue has fewer lattice values per octave than there are bytes,
  * so some bytes cannot occur at a given E, and which ones depends on E. A
@@ -24,6 +24,8 @@
  *
  * Works on per-channel byte histograms, never per pixel.
  */
+
+import { acesForward, encodeDisplay } from "./codm.ts";
 
 /** Median of exposures fitted on real screenshots so far (about 1.05 to 1.52). */
 export const TYPICAL_EXPOSURE = 1.4;
@@ -42,21 +44,18 @@ export type ExposureEstimate = {
 /** One histogram of 256 byte counts per channel, R, G, B. */
 export type ChannelHistograms = [ArrayLike<number>, ArrayLike<number>, ArrayLike<number>];
 
-// Display chain, as the game evaluates it after exposure.
-const ACES = [2.51, 0.03, 2.43, 0.59, 0.14] as const;
-const FLOOR = 1e-4;
-const ENCODE = Math.fround(0.4545);
 // Bytes at the floor and in the shoulder carry no exposure information.
 const LOW_BYTE = 3;
 const HIGH_BYTE = 250;
 
-/** The byte a scene value x (after exposure) is displayed as. */
+/**
+ * The byte a scene value x (after exposure) is displayed as. Same path as the
+ * grade: derived ACES coefficients, then exp2(log2(y)·float32(0.4545)).
+ */
 export function displayByte(x: number): number {
-  const [a, b, c, d, e] = ACES;
-  const v = x > 0 ? x : 0;
-  const y = Math.max((v * (a * v + b)) / (v * (c * v + d) + e), FLOOR);
+  const y = acesForward(x > 0 ? x : 0);
   // ACES tops out a little above 1, so the stored byte saturates
-  return Math.min(255, Math.floor(2 ** (Math.log2(y) * ENCODE) * 255 + 0.5));
+  return Math.min(255, Math.floor(encodeDisplay(y) * 255 + 0.5));
 }
 
 /** Every finite non-negative value of an unsigned float with `mant` mantissa bits and a 5-bit exponent (bias 15). */
