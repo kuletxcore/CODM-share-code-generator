@@ -2,6 +2,8 @@
 
 Design direction for the CODM Filter Lab. Read this before changing UI. It describes the site as built, the reason for each decision, and the rules that keep it consistent.
 
+This file is the direction. `antislop-ui` treats `DESIGN.md` as the winner when both `DESIGN.md` and `design.md` exist. `antislop-pixel` can measure a reference (screenshot, live link, or screen recording) and emit a `design.md` with a `:root` token block and measurement tables. Use that measured file as evidence to update this one, then confirm the change. Do not rebuild the live component tree from a pixel clone: a reference build replaces the component tree and collides with existing buttons and flows. CODM yellow stays the highlight even if a measured gold appears in the reference.
+
 ## What the site is
 
 An unofficial, fan-made tool for Call of Duty: Mobile colour filter share codes. Visitors either copy a ready-made look or build their own, then paste the 22-number code into CODM (Settings, Audio and Graphics, Graphic Style, Import). Most visitors arrive on a phone, often with the game open in another app.
@@ -17,12 +19,12 @@ An unofficial, fan-made tool for Call of Duty: Mobile colour filter share codes.
 | Decision | Reason |
 |---|---|
 | Dark theme only (`ink #080807`, warm charcoal like MW4's menus) | CODM's own menus are dark and the site is used next to the game; a light page would flash between apps. No theme toggle is shipped, so there is no second mode to keep working. |
-| CODM yellow `#ffea3b` as the single accent | Taken from the official wordmark. Used for the primary action on each screen (Copy code, Copy, Done), the active tab or chip, focus rings and the compare divider. Nothing else is yellow. |
+| CODM yellow `#ffea3b` as the main highlight | Taken from the official wordmark. Locked: primary action on each screen (Copy code, Copy, Done), active tab or chip, focus rings, compare divider. Nothing else is yellow. MW4 gold `#e2b450` is the sheen reference only, never a replacement colour. |
 | Olive selection, lime `#a9c75a` for "done" | The selected Shadows / Midtones / Highlights row uses MW4's settings highlight: an olive gradient with a lime edge and light text. Lime also marks completed import steps and the copied state. |
 | Hitmarker type family | The Call of Duty brand typeface (Condensed for UI, Text for body, Normal Black for titles), supplied by the owner and self-hosted. Obel Mono (SIL OFL 1.1, chosen by the owner) only for share codes and readouts, so the 22 numbers line up and read as data; self-hosted, subset to ASCII, licence at `public/fonts/ObelMono-OFL.txt`. |
 | Cut corners (`.cut`, `.cut-sm`) | The clipped corner of CoD menu panels and buttons. The identity motif, applied to panels, primary buttons and the stage. |
 | Metallic sheen on yellow fills | MW4's active blocks (Quick Play, the selected menu item) are metallic. A light-to-dark sheen sits on every `bg-codm` fill; the colour stays CODM yellow (the owner compared it with MW4 gold `#e2b450` and kept the yellow). |
-| Frosted glass panels (`.glass`) | MW4's mode list and challenge cards are translucent over the scene. The editor panels, look cards and the screen-test panel are frosted over the smoke. |
+| Frosted glass panels | MW4's mode list and challenge cards are translucent over the scene. The editor panels, look cards and the screen-test panel are frosted over the smoke. The liquid-glass treatment is the one from `glisse` (`npm install glisse`), Apple's Liquid Glass for the web. The current `.glass` rule is a simple backdrop-filter stand-in until a panel is switched to a glisse surface. Glass stays on those named panels only, not on chips or buttons. |
 | Scanlines on the stage and tonal scope | A faint HUD texture on the two surfaces that show game imagery, nowhere else. |
 | Smoke background (three.js) | Warm sepia billows with a gold glow from the left, like MW4's main menu. Moves slowly behind everything like a menu screen. 24 fps, paused while a pointer is down or the tab is hidden, a third of the resolution on touch screens. |
 | Official logo in the header | Used with the owner's approval; the page and the share card both say "Unofficial fan-made". |
@@ -64,8 +66,8 @@ States are set where the content breaks, not by device:
 
 | Width | Header | Gallery | Generator |
 |---|---|---|---|
-| under 640 | Logo and title on one row, subtitle below | Square stage (a 4:3 one clipped long look names at 360 px), filmstrip and game chips scroll sideways; screen-test panel below, one short row | Stacked; preview pinned at the top (27% of the viewport) while controls scroll |
-| 640 to 767 | Stacked, large title | 21:9 stage | Stacked, pinned preview |
+| under 640 | Logo and title on one row, subtitle below | Square stage (a 4:3 one clipped long look names at 360 px), filmstrip and game chips scroll sideways; screen-test panel below, one short row | Stacked; only the preview canvas is pinned (22% of the viewport). Exposure, samples and zone tabs scroll with the controls |
+| 640 to 767 | Stacked, large title | 21:9 stage | Stacked; canvas pinned at 27% of the viewport |
 | 768 to 1279 | Stacked | 21:9 stage | Stacked, pinned preview grows to 38% of the viewport |
 | 1280 and up | Stacked | 21:9 stage | Zone list, preview and controls in three columns; preview not pinned |
 
@@ -108,6 +110,15 @@ States are set where the content breaks, not by device:
 - Custom controls use the right roles: the filmstrip is a `tablist`, the mode control is a `switch`, the scope handles are focusable `role="slider"` elements with values and labels.
 - The import guide is a non-modal dialog: it takes focus when it opens, closes with Esc, and hands focus back to the control that opened it. When the copy was blocked its heading says so.
 - Nothing that changes on its own is a live region. The autoplaying stage and the code readout are silent; a look the visitor picks is announced once, and copy results go to a status message. Focus inside the stage pauses autoplay. The filmstrip takes arrow keys, Home and End.
+
+## Measuring a change with antislop-pixel
+
+When a reference is supplied (a screenshot, a live link, or a recording) and the owner agrees to measure it:
+
+1. Run `antislop-pixel` for Output B only (`design.md`). Do not also emit a Reference Website in the same pass.
+2. Keep debug artefacts in `.antislop-pixel/`. The measured file is evidence, not a second direction.
+3. Review the `:root` tokens and the tables. Carry over only what matches this file's identity. CODM yellow `#ffea3b` remains the highlight. A measured gold or a different accent is a deviation, not a replacement.
+4. Confirm the updated tokens with the owner, then write them here. This file stays the one agents read before changing UI.
 
 ## Content rules
 
