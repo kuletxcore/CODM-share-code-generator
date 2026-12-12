@@ -6,6 +6,7 @@ import { useState } from "react";
 import { PAGE_LOOKS, SWATCH_NAMES, decode, hueParts, lookSlug, withCranked, type Look, type ZoneKey } from "@/lib/codm";
 import ImportGuide, { copyCode, copyText } from "@/components/ImportGuide";
 import PlainImg from "@/components/PlainImg";
+import { Glass } from "glisse";
 import { addRecent } from "@/lib/myCodes";
 import { CrankedSwitch, RenderedThumb } from "@/components/LooksGallery";
 import { hashFor } from "@/lib/shareUrl";
@@ -236,10 +237,12 @@ export default function LookPage({ look: base }: { look: Look }) {
               <li key={l.name}>
                 <Link
                   href={`/look/${lookSlug(l)}`}
-                  className="cut-sm flex min-h-11 flex-col border border-line glass p-3 transition-colors hover:border-codm"
+                  className="cut-sm block min-h-11"
                 >
+                  <Glass variant="regular" tint="rgb(28 27 22 / 0.55)" className="flex flex-col border border-line p-3 transition-colors hover:border-codm">
                   <span className="font-display text-base font-extrabold uppercase leading-tight">{l.name}</span>
                   <span className="mt-1 text-[11px] uppercase tracking-wider text-mute">{l.game ?? l.mode}</span>
+                  </Glass>
                 </Link>
               </li>
             ))}

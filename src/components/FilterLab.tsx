@@ -26,6 +26,7 @@ import { hashFor, readHash, shareUrl } from "@/lib/shareUrl";
 import { lookName, nameFor, remove as removeCode, save as saveCode } from "@/lib/myCodes";
 import MyCodesPanel, { useMyCodes } from "@/components/MyCodesPanel";
 import PlainImg from "@/components/PlainImg";
+import { Glass } from "glisse";
 import TonalScope from "@/components/TonalScope";
 import { rangeEdgeRaw, swatchCss, zoneBri, zoneHue, zonePositions, zoneSat, zoneTint } from "@/lib/panel";
 import { createGradeGpu, type GradeGpu } from "@/lib/gpuGrade";
@@ -989,7 +990,7 @@ function Editor() {
                 )}
               </div>
 
-              <div className="cut glass flex flex-col gap-4 border p-5">
+              <Glass variant="regular" tint="rgb(28 27 22 / 0.55)" className="cut flex flex-col gap-4 border border-line p-5">
                 <AnimatePresence mode="wait">
                   <motion.div
                     key={panel}
@@ -1121,7 +1122,7 @@ function Editor() {
                       })()}
                   </motion.div>
                 </AnimatePresence>
-              </div>
+              </Glass>
             </div>
           </motion.section>
         ) : (
@@ -1228,7 +1229,7 @@ function Converter({
         </p>
       </div>
 
-      <div className="cut glass flex flex-col gap-4 border p-5">
+      <Glass variant="regular" tint="rgb(28 27 22 / 0.55)" className="cut flex flex-col gap-4 border border-line p-5">
         <h2 className="font-display text-3xl font-extrabold uppercase leading-none">Result</h2>
         {!result ? (
           <p className="text-sm text-mute">Add a reference screenshot to get a code.</p>
@@ -1283,7 +1284,7 @@ function Converter({
             </button>
           </>
         )}
-      </div>
+      </Glass>
     </motion.section>
   );
 }

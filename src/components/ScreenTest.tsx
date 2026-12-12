@@ -13,6 +13,7 @@ import {
 } from "react";
 import { dropCaches, prepareShot, type Shot } from "@/lib/screenPreview";
 import PlainImg from "@/components/PlainImg";
+import { Glass } from "glisse";
 
 /*
  * Screen test: one screenshot of the visitor's own game, graded for every look.
@@ -132,7 +133,7 @@ export function ScreenTestBar({ looks }: { looks: number }) {
   return (
     <section
       aria-label="Screen test"
-      className="cut relative mt-8 overflow-hidden border border-line glass"
+      className="relative mt-8"
       onDragOver={(e) => {
         e.preventDefault();
         setOver(true);
@@ -140,6 +141,7 @@ export function ScreenTestBar({ looks }: { looks: number }) {
       onDragLeave={() => setOver(false)}
       onDrop={drop}
     >
+      <Glass variant="regular" tint="rgb(28 27 22 / 0.55)" className="cut relative overflow-hidden border border-line">
       <div className="pointer-events-none absolute inset-0 scanlines opacity-40" aria-hidden />
       <AnimatePresence mode="wait" initial={false}>
         {!shot ? (
@@ -244,6 +246,7 @@ export function ScreenTestBar({ looks }: { looks: number }) {
           e.target.value = "";
         }}
       />
+    </Glass>
     </section>
   );
 }
