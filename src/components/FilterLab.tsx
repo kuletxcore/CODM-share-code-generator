@@ -365,9 +365,10 @@ function Preview({
   }, [view, orig, graded, left, split]);
 
   return (
-    // Below xl the preview is pinned as a viewfinder so the result stays in sight
-    // while the sliders underneath scroll.
-    <div className="sticky top-0 z-10 -mx-4 flex flex-col gap-2 border-b border-line bg-ink/90 px-4 pb-2 pt-2 backdrop-blur-md sm:-mx-8 sm:px-8 xl:static xl:mx-0 xl:gap-3 xl:border-0 xl:bg-transparent xl:p-0 xl:backdrop-blur-none">
+    // Below xl only the canvas is pinned as a viewfinder. Exposure, samples and
+    // zone tabs scroll with the page so the sticky bar does not eat the phone.
+    <>
+    <div className="sticky top-0 z-10 -mx-4 border-b border-line bg-ink/90 px-4 pb-2 pt-2 backdrop-blur-md sm:-mx-8 sm:px-8 xl:static xl:mx-0 xl:border-0 xl:bg-transparent xl:p-0 xl:backdrop-blur-none">
       <div
         className="cut relative mx-auto w-fit max-w-full cursor-ew-resize touch-pan-y overflow-hidden border border-line bg-black xl:w-auto"
         onPointerDown={(e) => {
@@ -391,7 +392,7 @@ function Preview({
         onPointerCancel={() => (wipe.current = null)}
         onDoubleClick={() => setSplit(0)}
       >
-        <canvas ref={view} className="block aspect-video h-auto max-h-[27svh] w-auto max-w-full object-contain md:max-h-[38svh] xl:max-h-none xl:w-full" />
+        <canvas ref={view} className="block aspect-video h-auto max-h-[22svh] w-auto max-w-full object-contain sm:max-h-[27svh] md:max-h-[38svh] xl:max-h-none xl:w-full" />
         <div className="pointer-events-none absolute inset-x-3 top-3 flex justify-between gap-2 font-display text-xs font-bold uppercase tracking-widest">
           {split > 0 && (
             <span className="truncate bg-black/70 px-2 py-0.5 text-mute">{pin ? `Pinned · ${pin.name}` : "Original"}</span>
@@ -407,6 +408,8 @@ function Preview({
           </span>
         )}
       </div>
+    </div>
+    <div className="flex flex-col gap-2 xl:gap-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <label className="flex min-w-48 flex-1 items-center gap-3">
           <span className="font-display text-sm font-bold uppercase tracking-wider text-mute">
@@ -499,7 +502,7 @@ function Preview({
       </details>
       {!source && !shot && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <div role="radiogroup" aria-label="Sample scene" className="flex flex-wrap gap-1">
+          <div role="radiogroup" aria-label="Sample scene" className="-mx-4 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:px-0">
             {SAMPLES.map((s) => (
               <button
                 key={s.id}
@@ -507,7 +510,7 @@ function Preview({
                 aria-checked={scene === s.id}
                 onClick={() => setScene(s.id)}
                 title={`${s.label} (${s.game})`}
-                className={`min-h-11 border px-3 font-display text-sm font-bold uppercase tracking-wider transition-colors ${
+                className={`min-h-11 shrink-0 border px-3 font-display text-sm font-bold uppercase tracking-wider transition-colors ${
                   scene === s.id ? "border-lime bg-lime/15 text-text" : "border-line bg-panel-2 text-mute hover:text-text"
                 }`}
               >
@@ -520,6 +523,7 @@ function Preview({
       )}
       {below}
     </div>
+    </>
   );
 }
 
@@ -1028,13 +1032,13 @@ function Editor() {
                         return (
                           <div className="flex flex-col gap-3">
                             {k === "global" && (
-                              <div className="grid grid-cols-5 gap-1" role="group" aria-label="Simple preset slot">
+                              <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5" role="group" aria-label="Simple preset slot">
                                 {[0, 1, 2, 3, 4].map((i) => (
                                   <button
                                     key={i}
                                     aria-pressed={settings.preset === i}
                                     onClick={() => setSettings((s) => ({ ...s, preset: i }))}
-                                    className={`px-1 py-2 font-display text-sm font-bold ${
+                                    className={`min-h-11 px-1 py-2 font-display text-sm font-bold ${
                                       settings.preset === i
                                         ? "bg-[#6d6a1f] text-codm-light"
                                         : "bg-panel-2 text-mute hover:text-text"
