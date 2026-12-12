@@ -132,7 +132,7 @@ export default function LookPage({ look: base }: { look: Look }) {
   const label = look.inGame ? "In game" : look.image ? "Inspiration" : "Preview on a CODM scene";
 
   return (
-    <main className="mx-auto flex min-h-dvh max-w-[1100px] flex-col px-4 pb-16 sm:px-8">
+    <main className="mx-auto flex min-h-dvh w-full max-w-[1100px] flex-col overflow-x-clip px-4 pb-16 sm:px-8">
         <nav className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-5 sm:pt-8">
           <Link
             href="/"

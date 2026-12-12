@@ -503,7 +503,7 @@ function Preview({
       </details>
       {!source && !shot && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <div role="radiogroup" aria-label="Sample scene" className="-mx-4 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:px-0">
+          <div role="radiogroup" aria-label="Sample scene" className="-mx-4 flex min-w-0 max-w-full gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:max-w-none sm:flex-wrap sm:px-0">
             {SAMPLES.map((s) => (
               <button
                 key={s.id}
@@ -726,7 +726,7 @@ function Editor() {
   };
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-[1400px] flex-col px-4 pb-28 sm:px-8">
+    <div className="mx-auto flex min-h-dvh w-full max-w-[1400px] flex-col overflow-x-clip px-4 pb-28 sm:px-8">
       {/* top bar */}
       <header className="flex flex-wrap items-end justify-between gap-4 pt-5 sm:pt-10">
         <div>
@@ -820,10 +820,10 @@ function Editor() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
             transition={{ duration: 0.2 }}
-            className="mt-6 grid gap-6 lg:grid-cols-[300px_1fr]"
+            className="mt-6 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,300px)_minmax(0,1fr)]"
           >
             {/* left list, like the mode selector */}
-            <div className="flex flex-col gap-6">
+            <div className="flex min-w-0 flex-col gap-6">
               <div className="flex items-center justify-between gap-3 bg-white/[0.035] px-4 py-3">
                 <span
                   className={`font-display text-lg font-extrabold uppercase tracking-wide ${
@@ -911,7 +911,7 @@ function Editor() {
             </div>
 
             {/* right: preview + controls */}
-            <div className="flex flex-col gap-6 xl:grid xl:grid-cols-[1fr_380px]">
+            <div className="flex min-w-0 flex-col gap-6 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(0,380px)]">
               <div className="contents xl:flex xl:flex-col xl:gap-4">
                 <Preview
                   settings={settings}
@@ -1205,7 +1205,7 @@ function Converter({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -8 }}
       transition={{ duration: 0.2 }}
-      className="mt-6 grid gap-6 lg:grid-cols-[1fr_380px]"
+      className="mt-6 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,380px)]"
     >
       <div className="flex flex-col gap-4">
         <ConverterShotHint />

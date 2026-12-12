@@ -188,7 +188,7 @@ export default function LooksGallery({ onEdit }: { onEdit: (code: string) => voi
         <div
           role="group"
           aria-label="Filter looks by game"
-          className="-mx-4 flex w-[calc(100%+2rem)] gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:w-auto sm:flex-wrap sm:px-0"
+          className="-mx-4 flex w-[calc(100%+2rem)] max-w-[100vw] gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:w-auto sm:max-w-none sm:flex-wrap sm:px-0"
         >
           {[null, ...GAMES.filter((g) => LOOKS.some((l) => l.game === g))].map((g) => (
             <button
