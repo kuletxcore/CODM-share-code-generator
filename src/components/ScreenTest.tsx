@@ -195,7 +195,7 @@ export function ScreenTestBar({ looks }: { looks: number }) {
             className="relative flex flex-wrap items-center gap-4 p-3 sm:p-4"
           >
             <div className="relative h-16 w-28 shrink-0 overflow-hidden border border-line bg-black">
-              <PlainImg src={shot.preview} alt="Your screenshot" className="h-full w-full object-cover" />
+              <PlainImg src={shot.preview} alt="Your screenshot" width={112} height={64} className="h-full w-full object-cover" />
               <span className="absolute inset-0 scanlines opacity-60" />
             </div>
             <div className="min-w-0 flex-1 basis-56">

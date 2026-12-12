@@ -200,7 +200,7 @@ function DropZone({
       }`}
     >
       {url && (
-        <PlainImg src={url} alt="" className="absolute inset-0 h-full w-full object-cover opacity-70" />
+        <PlainImg src={url} alt="" width={640} height={360} className="absolute inset-0 h-full w-full object-cover opacity-70" />
       )}
       {url && <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-transparent" />}
       <div className="relative">
@@ -735,6 +735,8 @@ function Editor() {
             alt="Call of Duty: Mobile"
             width={1442}
             height={479}
+            fetchPriority="high"
+            decoding="async"
             className="h-10 w-auto shrink-0 sm:mb-4 sm:h-12"
           />
           <div className="min-w-0 border-l border-line pl-3 sm:border-0 sm:pl-0">

@@ -259,12 +259,14 @@ export default function ImportGuide({
               <video
                 src="/import-demo.mp4"
                 poster="/import-demo.jpg"
+                width={1280}
+                height={584}
                 controls
                 loop
                 muted
                 playsInline
                 preload="none"
-                className="mt-2 w-full border border-line bg-black"
+                className="mt-2 aspect-[1280/584] w-full border border-line bg-black"
               />
             </details>
 
