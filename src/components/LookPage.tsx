@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { PAGE_LOOKS, SWATCH_NAMES, decode, hueParts, lookSlug, withCranked, type Look, type ZoneKey } from "@/lib/codm";
 import ImportGuide, { copyCode, copyText } from "@/components/ImportGuide";
+import PlainImg from "@/components/PlainImg";
 import { addRecent } from "@/lib/myCodes";
 import { CrankedSwitch, RenderedThumb } from "@/components/LooksGallery";
 import { hashFor } from "@/lib/shareUrl";
@@ -146,8 +147,7 @@ export default function LookPage({ look: base }: { look: Look }) {
         <article className="mt-4 grid gap-6 lg:grid-cols-[1.2fr_1fr] lg:items-end">
           <div className="cut relative aspect-[960/439] overflow-hidden border border-line bg-black">
             {look.image ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
+              <PlainImg
                 src={look.image}
                 alt=""
                 width={960}

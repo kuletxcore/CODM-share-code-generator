@@ -1,6 +1,7 @@
 "use client";
 
 import { applyGrade, decode } from "@/lib/codm";
+import { estimateExposure, histograms, isLossyType, priorEstimate, type ExposureEstimate } from "@/lib/exposureEstimate";
 import { fitFrame } from "@/lib/frame";
 
 /*
@@ -20,6 +21,8 @@ export type Shot = {
   canvas: HTMLCanvasElement;
   /** One 960px JPEG copy, for the ungraded compare plate and the header chip. */
   preview: string;
+  /** The game's automatic exposure for this frame, read from the full-size pixels. */
+  exposure: ExposureEstimate;
 };
 
 const MAX_W = 1280;
@@ -97,12 +100,37 @@ async function toCanvas(file: File): Promise<HTMLCanvasElement> {
   return canvas;
 }
 
+/**
+ * The scene exposure a screenshot was rendered at. Reads the file again at its
+ * own size with no colour conversion, because scaling or colour-managing the
+ * pixels blends bytes and erases the structure the estimate reads. Lossy
+ * formats, and anything that cannot be read, get the typical exposure.
+ */
+export async function estimateFileExposure(file: File): Promise<ExposureEstimate> {
+  if (isLossyType(file.type) || typeof createImageBitmap !== "function") return priorEstimate();
+  try {
+    const bmp = await createImageBitmap(file, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+    const c = document.createElement("canvas");
+    c.width = bmp.width;
+    c.height = bmp.height;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return priorEstimate();
+    ctx.drawImage(bmp, 0, 0);
+    bmp.close();
+    const hist = histograms(ctx.getImageData(0, 0, c.width, c.height).data);
+    c.width = c.height = 0;
+    return estimateExposure(hist);
+  } catch {
+    return priorEstimate();
+  }
+}
+
 /** Read a dropped / chosen file into a Shot. Throws with a readable message. */
 export async function prepareShot(file: File): Promise<Shot> {
   if (file.type && !file.type.startsWith("image/")) {
     throw new Error("That file is not an image. Drop a screenshot.");
   }
-  const canvas = await toCanvas(file);
+  const [canvas, exposure] = await Promise.all([toCanvas(file), estimateFileExposure(file)]);
   const id = `shot-${++seq}`;
 
   const p = document.createElement("canvas");
@@ -111,7 +139,7 @@ export async function prepareShot(file: File): Promise<Shot> {
   p.height = Math.max(1, Math.round(canvas.height * s));
   p.getContext("2d")?.drawImage(canvas, 0, 0, p.width, p.height);
 
-  return { id, canvas, preview: p.toDataURL("image/jpeg", 0.82) };
+  return { id, canvas, preview: p.toDataURL("image/jpeg", 0.82), exposure };
 }
 
 /**
@@ -194,7 +222,7 @@ export function shotGraded(
         const s = decode(code);
         if (!s) return null;
         const data = new Uint8ClampedArray(base.data);
-        applyGrade(data, s);
+        applyGrade(data, s, { exposure: shot.exposure.E });
         return new ImageData(data, w, h);
       }),
     )

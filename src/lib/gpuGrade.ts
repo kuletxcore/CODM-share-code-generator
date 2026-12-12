@@ -1,4 +1,5 @@
-import { defaultSettings, gradeUniforms, type Settings } from "@/lib/codm";
+import { defaultSettings, gradeUniforms, type GradeOptions, type Settings } from "@/lib/codm";
+import { FRAG, VERT } from "@/lib/gpuShader";
 
 /*
  * applyGrade from codm.ts, run as a WebGL fragment shader. Same maths per
@@ -7,77 +8,13 @@ import { defaultSettings, gradeUniforms, type Settings } from "@/lib/codm";
  * as the fallback.
  */
 
-const VERT = `
-attribute vec2 aPos;
-varying vec2 vUv;
-void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }`;
-
-const FRAG = `
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-varying vec2 vUv;
-uniform sampler2D uTex;
-uniform vec4 uBands;
-uniform vec3 uTint[4];
-uniform vec4 uP[4];
-// the pinned grade, drawn left of the divider instead of the original
-uniform float uPin;
-uniform vec4 uBandsB;
-uniform vec3 uTintB[4];
-uniform vec4 uPB[4];
-uniform vec2 uSize;
-uniform float uSplitX;
-
-float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-float smoothB(float a, float b, float x){
-  float d = b - a; if (d == 0.0) d = 1e-6;
-  float t = clamp((x - a) / d, 0.0, 1.0);
-  return t * t * (3.0 - 2.0 * t);
-}
-// Mirrors paintGrade in codm.ts: zones blend in linear HDR light, then the
-// Reinhard-style tone map brings it back. tint is already in linear light and
-// p is (tint weight, saturation gain, exposure gain, zone tint darkening).
-vec3 toLight(vec3 x){ vec3 l = pow(clamp(x, 0.0, 0.999), vec3(2.2)); return l / (1.0 - l); }
-vec3 toDisplay(vec3 v){ v = max(v, 0.0); return pow(v / (1.0 + v), vec3(1.0 / 2.2)); }
-vec3 zone(vec3 v, vec3 tint, vec4 p, float k){
-  if (k <= 0.001) return v;
-  float l = luma(v);
-  v = max(vec3(l) + (v - vec3(l)) * (1.0 + (p.y - 1.0) * k), 0.0);
-  return v * (1.0 + (tint - 1.0) * (p.x * k)) * (1.0 + (p.z - 1.0) * k) * (1.0 + (p.w - 1.0) * k);
-}
-vec3 grade(vec3 c, vec4 bands, vec3 tint[4], vec4 p[4]){
-  float l0 = luma(c);
-  float ws = 1.0 - smoothB(bands.x, bands.y, l0);
-  float wh = smoothB(bands.z, bands.w, l0) * (1.0 - ws);
-  float wm = max(0.0, 1.0 - ws - wh);
-  vec3 v = toLight(c);
-  v = zone(v, tint[0], p[0], ws);
-  v = zone(v, tint[1], p[1], wm);
-  v = zone(v, tint[2], p[2], wh);
-  v = zone(v, tint[3], p[3], 1.0);
-  return toDisplay(v);
-}
-void main(){
-  vec3 c = texture2D(uTex, vUv).rgb;
-  float col = floor(vUv.x * uSize.x);
-  if (uSplitX > 0.0 && col >= uSplitX - 2.0 && col <= uSplitX) {
-    gl_FragColor = vec4(1.0, 234.0 / 255.0, 59.0 / 255.0, 1.0);
-    return;
-  }
-  if (col < uSplitX) {
-    gl_FragColor = vec4(uPin > 0.5 ? grade(c, uBandsB, uTintB, uPB) : c, 1.0);
-    return;
-  }
-  gl_FragColor = vec4(grade(c, uBands, uTint, uP), 1.0);
-}`;
-
 export type GradeGpu = {
   setSource: (src: HTMLCanvasElement) => void;
-  /** Grades with `s`; left of `split` shows the original, or the `pin` grade when given. */
-  render: (s: Settings, split: number, pin?: Settings | null) => void;
+  /**
+   * Grades with `s`; left of `split` shows the original, or the `pin` grade when given.
+   * `opts.exposure` is the scene exposure for both sides. `opts.precision` is CPU-only and ignored here.
+   */
+  render: (s: Settings, split: number, pin?: Settings | null, opts?: GradeOptions) => void;
   dispose: () => void;
 };
 
@@ -128,7 +65,28 @@ function init(canvas: HTMLCanvasElement): GradeGpu | null {
     uPin = u("uPin"),
     uBandsB = u("uBandsB"),
     uTintB = u("uTintB"),
-    uPB = u("uPB");
+    uPB = u("uPB"),
+    uLuma = u("uLuma"),
+    uSmooth = u("uSmooth"),
+    uGamma = u("uGamma"),
+    uInvGamma = u("uInvGamma"),
+    uWhite = u("uWhite"),
+    uGame = u("uGame"),
+    uKey0 = u("uKey0"),
+    uKey1Delta = u("uKey1Delta"),
+    uKey2Delta = u("uKey2Delta"),
+    uRamp = u("uRamp"),
+    uKey0B = u("uKey0B"),
+    uKey1DeltaB = u("uKey1DeltaB"),
+    uKey2DeltaB = u("uKey2DeltaB"),
+    uRampB = u("uRampB"),
+    uLuma709 = u("uLuma709"),
+    uExposure = u("uExposure"),
+    uTransfer = u("uTransfer"),
+    uAces = u("uAces"),
+    uAcesE = u("uAcesE"),
+    uAcesFloor = u("uAcesFloor"),
+    uAcesWhite = u("uAcesWhite");
   let w = 1,
     h = 1;
 
@@ -139,17 +97,38 @@ function init(canvas: HTMLCanvasElement): GradeGpu | null {
       gl.viewport(0, 0, w, h);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
     },
-    render(s, split, pin) {
-      const g = gradeUniforms(s);
+    render(s, split, pin, opts) {
+      const g = gradeUniforms(s, opts);
       gl.uniform4fv(uBands, g.bands);
       gl.uniform3fv(uTint, g.tint);
       gl.uniform4fv(uP, g.params);
+      gl.uniform3fv(uLuma, g.luma);
+      gl.uniform1f(uSmooth, g.smooth);
+      gl.uniform1f(uGamma, g.displayGamma);
+      gl.uniform1f(uInvGamma, g.invDisplayGamma);
+      gl.uniform1f(uWhite, g.reinhardWhite);
+      gl.uniform1f(uGame, g.useGameModel);
+      gl.uniform4fv(uKey0, g.key0);
+      gl.uniform4fv(uKey1Delta, g.key1Delta);
+      gl.uniform4fv(uKey2Delta, g.key2Delta);
+      gl.uniform4fv(uRamp, g.ramp);
+      gl.uniform3fv(uLuma709, g.luma709);
+      gl.uniform1f(uExposure, g.exposure);
+      gl.uniform1f(uTransfer, g.pixelTransfer);
+      gl.uniform4fv(uAces, g.aces);
+      gl.uniform1f(uAcesE, g.acesE);
+      gl.uniform1f(uAcesFloor, g.acesFloor);
+      gl.uniform1f(uAcesWhite, g.acesWhite);
       gl.uniform1f(uPin, pin ? 1 : 0);
       if (pin) {
-        const b = gradeUniforms(pin);
+        const b = gradeUniforms(pin, opts);
         gl.uniform4fv(uBandsB, b.bands);
         gl.uniform3fv(uTintB, b.tint);
         gl.uniform4fv(uPB, b.params);
+        gl.uniform4fv(uKey0B, b.key0);
+        gl.uniform4fv(uKey1DeltaB, b.key1Delta);
+        gl.uniform4fv(uKey2DeltaB, b.key2Delta);
+        gl.uniform4fv(uRampB, b.ramp);
       }
       gl.uniform2f(uSize, w, h);
       // same rounding as the CPU compositor: original left of round(w * split)

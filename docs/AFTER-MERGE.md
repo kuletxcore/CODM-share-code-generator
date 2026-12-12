@@ -88,6 +88,8 @@ A test pins this code.
 
 **The correction.** The code's highlights falloff is 1094, and the game writes each falloff as handle + 100 (confirmed again by the all-100 export in section 3). So the handle was 994, and 1084 is a typo. The Warzone look uses `…974_1074_994_1094…`. The owner's in-game remake of the zone values (`0_226_403_1535` and `250_165_555_1182`) shows the same numbers in game as the posted code. A test pins the corrected code, and another checks that 1084 is rejected.
 
+**Update (2026-11-27).** A later owner recording shows the same `…974_1074_1084_1094…` code pasted into a Custom slot with the toast "Successfully applied.", and the grade showing in a match afterwards. So the game does accept a handle past 1000 on import. The earlier "loads the default" result most likely came from opening Customize Color, whose bar snaps a handle past 1000 back to the end. `decode()` now accepts such codes, clamps Range values at 5000 for the preview, and adds a note. The Warzone look keeps 994, since the 1094 falloff still points to a typo.
+
 **Lesson.** A code posted as text can carry typos that a code copied from the game cannot. When a shared code breaks a limit, try importing it in the game before changing the codec.
 
 ## 5. Six more looks, two new ways of sourcing them
@@ -151,6 +153,8 @@ The five ideas [ARENA-MERGE-2.md](ARENA-MERGE-2.md#deferred) deferred are now on
 Checked with `npm run check` (32 tests, including the hash format, the stored-codes cleanup and unique look slugs), `npm run build` (20 look pages), and Chromium at 390 and 1440 wide: the dock stays off the first screen, the pinned grade lands on the left of the wipe on both the GPU and the CPU path, and a look page's Customize and Needs tweaking open the generator on that code.
 
 ## 7. Calibrating the preview
+
+The live preview's colour keys were later aligned with the game's own maths; that change, and what was left as a screenshot fit, is in [GAME_MODEL_NOTES.md](GAME_MODEL_NOTES.md). The rest of this section is the earlier calibration, kept as the record of how the fitted curves were chosen.
 
 In-game tests showed every creator code imports correctly, but the preview showed most looks three to four times stronger than the game. A Kith test brightened the sky by 24 in game against 76 in the preview; Apex changed about 4% of pixels by more than 10. The owner then took before/after screenshots that each change one setting: Firing Range, Nuketown, a set in `pics/` taken on an Oppo F11 at Low graphics, and a second set in `pics/Batch 2/` taken in the Practice Range on an Infinix GT50 Pro at Max graphics, and a third in `pics/F11 Low/` (Practice Range, F11 at Low, camera held still, plus Brightness 25 and Saturation 25 on the Infinix in `Extras/`). The screenshots were removed after calibration; `pics/REFERENCES.md` lists them and the commit that still has them.
 
